@@ -8,11 +8,12 @@ const trackTabsEl=$('#trackTabs')
 const connectFileBtn=$('#connectFileBtn'), fileStatus=$('#fileStatus')
 let data={tracks:[], activeId:null}
 let dataFileHandle=null
+let fileReady=false
 let saveQueue=Promise.resolve()
 const HANDLE_DB='ac_tracker_file_handle'
 function requireFile(){
- if(dataFileHandle) return true
- alert('Сначала нажмите «Подключить data.json»')
+ if(dataFileHandle && fileReady) return true
+ alert('Сначала подключите data.json и разрешите чтение и запись')
  return false
 }
 let editId=null, photoList=[]
@@ -27,9 +28,15 @@ function applySource(source){
  if(!data.tracks.find(t=>t.id===data.activeId)) data.activeId=data.tracks[0].id
 }
 async function save(){
- if(!dataFileHandle){
-  setFileStatus('Сначала подключите data.json')
-  alert('Сначала нажмите «Подключить data.json»')
+ if(!dataFileHandle || !fileReady){
+  setFileStatus('Нет доступа на запись')
+  alert('Сначала подключите data.json и разрешите чтение и запись')
+  return false
+ }
+ if(!(await requestWriteAccess(dataFileHandle))){
+  fileReady=false
+  setFileStatus('Нет доступа на запись')
+  alert('Браузер не разрешил запись в data.json')
   return false
  }
  saveQueue=saveQueue.then(async()=>{
@@ -41,6 +48,7 @@ async function save(){
    return true
   }catch(e){
    console.error('save err',e)
+   fileReady=false
    setFileStatus('Ошибка сохранения')
    alert(`Не удалось сохранить data.json: ${e.message}`)
    return false
@@ -56,6 +64,12 @@ function handleDb(){
   request.onerror=()=>reject(request.error)
  })
 }
+async function requestWriteAccess(handle){
+ const current=await handle.queryPermission({mode:'readwrite'})
+ if(current==='granted') return true
+ const requested=await handle.requestPermission({mode:'readwrite'})
+ return requested==='granted'
+}
 async function rememberHandle(handle){
  try{
   const db=await handleDb()
@@ -67,20 +81,35 @@ async function rememberHandle(handle){
  }catch(e){ console.warn('Не удалось запомнить подключенный файл',e) }
 }
 async function readHandle(handle){
+ if(!(await requestWriteAccess(handle))) throw new Error('Доступ на чтение и запись не разрешен')
  const source=JSON.parse(await (await handle.getFile()).text())
  applySource(source)
  dataFileHandle=handle
+ fileReady=true
  setFileStatus(`Подключен: ${handle.name}`, true)
 }
 connectFileBtn.onclick=async()=>{
  if(!window.showOpenFilePicker){ alert('Прямая запись в файл доступна в Chrome или Edge. Открой сайт через Live Server.'); return }
  try{
-  const [handle]=await window.showOpenFilePicker({
-   multiple:false,
-   types:[{description:'JSON data file',accept:{'application/json':['.json']}}]
+  let handle=null
+  const db=await handleDb()
+  handle=await new Promise((resolve,reject)=>{
+   const request=db.transaction('handles','readonly').objectStore('handles').get('data')
+   request.onsuccess=()=>resolve(request.result||null)
+   request.onerror=()=>reject(request.error)
   })
-  await readHandle(handle)
-  await rememberHandle(handle)
+  if(handle){
+   try{ await readHandle(handle) }
+   catch{ handle=null }
+  }
+  if(!handle){
+   const [selected]=await window.showOpenFilePicker({
+    multiple:false,
+    types:[{description:'JSON data file',accept:{'application/json':['.json']}}]
+   })
+   await readHandle(selected)
+   await rememberHandle(selected)
+  }
   render()
  }catch(e){
   if(e.name!=='AbortError') alert(`Не удалось подключить data.json: ${e.message}`)
@@ -97,11 +126,8 @@ async function restoreFileData(){
   })
   if(!handle) return
   const permission=await handle.queryPermission({mode:'readwrite'})
-  if(permission!=='granted'){
-   setFileStatus('Разрешите доступ к data.json')
-   return
-  }
-  await readHandle(handle)
+  if(permission==='granted') await readHandle(handle)
+  else setFileStatus('Нажмите «Подключить data.json» для выдачи доступа')
  }catch(e){
   console.warn('Не удалось восстановить подключение к data.json',e)
   setFileStatus('Подключите data.json заново')
