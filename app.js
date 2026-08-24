@@ -8,6 +8,8 @@ const trackTabsEl=$('#trackTabs')
 const connectFileBtn=$('#connectFileBtn'), fileStatus=$('#fileStatus')
 let data={tracks:[], activeId:null}
 let dataFileHandle=null
+let saveQueue=Promise.resolve()
+const HANDLE_DB='ac_tracker_file_handle'
 function requireFile(){
  if(dataFileHandle) return true
  alert('Сначала нажмите «Подключить data.json»')
@@ -30,18 +32,45 @@ async function save(){
   alert('Сначала нажмите «Подключить data.json»')
   return false
  }
+ saveQueue=saveQueue.then(async()=>{
+  try{
+   const writable=await dataFileHandle.createWritable()
+   await writable.write(JSON.stringify(data,null,2))
+   await writable.close()
+   setFileStatus(`Сохранено: ${dataFileHandle.name}`, true)
+   return true
+  }catch(e){
+   console.error('save err',e)
+   setFileStatus('Ошибка сохранения')
+   alert(`Не удалось сохранить data.json: ${e.message}`)
+   return false
+  }
+ })
+ return saveQueue
+}
+function handleDb(){
+ return new Promise((resolve,reject)=>{
+  const request=indexedDB.open(HANDLE_DB,1)
+  request.onupgradeneeded=()=> request.result.createObjectStore('handles')
+  request.onsuccess=()=>resolve(request.result)
+  request.onerror=()=>reject(request.error)
+ })
+}
+async function rememberHandle(handle){
  try{
-  const writable=await dataFileHandle.createWritable()
-  await writable.write(JSON.stringify(data,null,2))
-  await writable.close()
-  setFileStatus(`Сохранено: ${dataFileHandle.name}`, true)
-  return true
- }catch(e){
-  console.error('save err',e)
-  setFileStatus('Ошибка сохранения')
-  alert(`Не удалось сохранить data.json: ${e.message}`)
-  return false
- }
+  const db=await handleDb()
+  await new Promise((resolve,reject)=>{
+   const request=db.transaction('handles','readwrite').objectStore('handles').put(handle,'data')
+   request.onsuccess=resolve
+   request.onerror=()=>reject(request.error)
+  })
+ }catch(e){ console.warn('Не удалось запомнить подключенный файл',e) }
+}
+async function readHandle(handle){
+ const source=JSON.parse(await (await handle.getFile()).text())
+ applySource(source)
+ dataFileHandle=handle
+ setFileStatus(`Подключен: ${handle.name}`, true)
 }
 connectFileBtn.onclick=async()=>{
  if(!window.showOpenFilePicker){ alert('Прямая запись в файл доступна в Chrome или Edge. Открой сайт через Live Server.'); return }
@@ -50,24 +79,32 @@ connectFileBtn.onclick=async()=>{
    multiple:false,
    types:[{description:'JSON data file',accept:{'application/json':['.json']}}]
   })
-  const source=JSON.parse(await (await handle.getFile()).text())
-  applySource(source)
-  dataFileHandle=handle
-  setFileStatus(`Подключен: ${handle.name}`, true)
+  await readHandle(handle)
+  await rememberHandle(handle)
   render()
  }catch(e){
   if(e.name!=='AbortError') alert(`Не удалось подключить data.json: ${e.message}`)
  }
 }
-async function loadFileData(){
+async function restoreFileData(){
+ if(!window.showOpenFilePicker || !window.indexedDB) return
  try{
-  const response=await fetch('./data.json', {cache:'no-store'})
-  if(!response.ok) throw new Error(`HTTP ${response.status}`)
-  const source=await response.json()
-  applySource(source)
+  const db=await handleDb()
+  const handle=await new Promise((resolve,reject)=>{
+   const request=db.transaction('handles','readonly').objectStore('handles').get('data')
+   request.onsuccess=()=>resolve(request.result||null)
+   request.onerror=()=>reject(request.error)
+  })
+  if(!handle) return
+  const permission=await handle.queryPermission({mode:'readwrite'})
+  if(permission!=='granted'){
+   setFileStatus('Разрешите доступ к data.json')
+   return
+  }
+  await readHandle(handle)
  }catch(e){
-  console.error('loadFileData err',e)
-  alert(`Не удалось загрузить data.json: ${e.message}`)
+  console.warn('Не удалось восстановить подключение к data.json',e)
+  setFileStatus('Подключите data.json заново')
  }
 }
 function parseTime(s){ if(!s) return null; s=s.trim().replace(',',''); let m=s.match(/^(\d+):(\d{1,2})\.(\d{1,3})$/); if(m) return (+m[1])*60000+(+m[2])*1000+(+m[3].padEnd(3,'0'))*1; m=s.match(/^(\d+):(\d{1,2})$/); if(m) return (+m[1])*60000+(+m[2])*1000; return null}
@@ -331,4 +368,4 @@ window.cmpSelect=(id)=>{ if(!cmpA||!cmpB) return; cmpA.value=id; renderCmp(); do
 window.edit=id=>{ if(!requireFile()) return; const c=getCars().find(x=>x.id===id); openDlg(c); }
 window.dup=async id=>{ if(!requireFile()) return; const c=getCars().find(x=>x.id===id); const n={...c,id:Date.now(),name:c.name+' copy'}; getCars().push(n); await save(); render() }
 window.del=async id=>{ if(!requireFile()) return; if(!confirm('Удалить?')) return; const t=getTrack(); t.cars=t.cars.filter(c=>c.id!==id); await save(); render() }
-loadFileData().then(()=>{ render() })
+restoreFileData().then(()=>{ render() })
