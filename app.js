@@ -5,21 +5,66 @@ const lb=$('#lightbox'), lbImg=$('#lbImg'), lbTop=$('#lbTop')
 const cmpA=$('#cmpA'), cmpB=$('#cmpB'), cmpBox=$('#cmpBox')
 const detail=$('#detail'), detailMain=$('#detailMain'), detailThumbs=$('#detailThumbs'), detailTitle=$('#detailTitle'), detailSub=$('#detailSub'), detailSpecs=$('#detailSpecs'), detailMeta=$('#detailMeta'), detailFolder=$('#detailFolder'), detailCounter=$('#detailCounter'), detailTimes=$('#detailTimes')
 const trackTabsEl=$('#trackTabs')
+const connectFileBtn=$('#connectFileBtn'), fileStatus=$('#fileStatus')
 let data={tracks:[], activeId:null}
+let dataFileHandle=null
+function requireFile(){
+ if(dataFileHandle) return true
+ alert('Сначала нажмите «Подключить data.json»')
+ return false
+}
 let editId=null, photoList=[]
 let detailChartInst=null, detailIdx=0
 function norm(c){ if(c.photos&&Array.isArray(c.photos)) return c; if(c.photo) return {...c, photos:[c.photo]}; return {...c, photos:[]}}
 function getTrack(){ return data.tracks.find(t=>t.id===data.activeId) || data.tracks[0] }
 function getCars(){ const t=getTrack(); return t? t.cars : [] }
-async function save(){ /* Изменения сохраняются через экспорт JSON. */ }
+function setFileStatus(text, connected=false){ if(fileStatus){ fileStatus.textContent=text; fileStatus.classList.toggle('connected', connected) } }
+function applySource(source){
+ if(!source.tracks || !source.tracks.length) throw new Error('В data.json нет треков')
+ data={tracks:source.tracks.map(t=> ({...t, cars:(t.cars||[]).map(norm)})), activeId:source.activeId||source.tracks[0].id}
+ if(!data.tracks.find(t=>t.id===data.activeId)) data.activeId=data.tracks[0].id
+}
+async function save(){
+ if(!dataFileHandle){
+  setFileStatus('Сначала подключите data.json')
+  alert('Сначала нажмите «Подключить data.json»')
+  return false
+ }
+ try{
+  const writable=await dataFileHandle.createWritable()
+  await writable.write(JSON.stringify(data,null,2))
+  await writable.close()
+  setFileStatus(`Сохранено: ${dataFileHandle.name}`, true)
+  return true
+ }catch(e){
+  console.error('save err',e)
+  setFileStatus('Ошибка сохранения')
+  alert(`Не удалось сохранить data.json: ${e.message}`)
+  return false
+ }
+}
+connectFileBtn.onclick=async()=>{
+ if(!window.showOpenFilePicker){ alert('Прямая запись в файл доступна в Chrome или Edge. Открой сайт через Live Server.'); return }
+ try{
+  const [handle]=await window.showOpenFilePicker({
+   multiple:false,
+   types:[{description:'JSON data file',accept:{'application/json':['.json']}}]
+  })
+  const source=JSON.parse(await (await handle.getFile()).text())
+  applySource(source)
+  dataFileHandle=handle
+  setFileStatus(`Подключен: ${handle.name}`, true)
+  render()
+ }catch(e){
+  if(e.name!=='AbortError') alert(`Не удалось подключить data.json: ${e.message}`)
+ }
+}
 async function loadFileData(){
  try{
   const response=await fetch('./data.json', {cache:'no-store'})
   if(!response.ok) throw new Error(`HTTP ${response.status}`)
   const source=await response.json()
-  if(!source.tracks || !source.tracks.length) throw new Error('В data.json нет треков')
-  data={tracks:source.tracks.map(t=> ({...t, cars:(t.cars||[]).map(norm)})), activeId:source.activeId||source.tracks[0].id}
-  if(!data.tracks.find(t=>t.id===data.activeId)) data.activeId=data.tracks[0].id
+  applySource(source)
  }catch(e){
   console.error('loadFileData err',e)
   alert(`Не удалось загрузить data.json: ${e.message}`)
@@ -32,33 +77,28 @@ function kgph(hp,kg){ return hp&&kg ? (kg/hp).toFixed(2) : null }
 function renderTracks(){
  if(!trackTabsEl) return
  trackTabsEl.innerHTML=data.tracks.map(t=> `<button class="track-tab ${t.id===data.activeId?'active':''}" data-id="${t.id}">${t.name} <span style="opacity:.6">(${t.cars.length})</span><div class="track-tip"><div class="trow"><span>Air temp</span><b>${t.air||'20.2±1.3'} °C</b></div><div class="trow"><span>Road temp</span><b>${t.road||'28.0±1.4'} °C</b></div><div class="trow"><span>Wind</span><b>${t.wind||'4.05±4.05'} km/h</b></div></div></button>`).join('')
- trackTabsEl.querySelectorAll('.track-tab').forEach(b=> b.onclick=async()=>{ data.activeId=+b.dataset.id; await save(); render() })
+  trackTabsEl.querySelectorAll('.track-tab').forEach(b=> b.onclick=async()=>{ if(!requireFile()) return; data.activeId=+b.dataset.id; await save(); render() })
 }
 $('#addTrackBtn').onclick=async()=>{
- const name=prompt('Название нового трека:','Spa'); if(!name) return
+ if(!requireFile()) return
+  const name=prompt('Название нового трека:','Spa'); if(!name) return
  const id=Date.now(); data.tracks.push({id,name:name.trim(),cars:[]}); data.activeId=id; await save(); render()
 }
 $('#renameTrackBtn').onclick=async()=>{
+ if(!requireFile()) return
  const t=getTrack(); if(!t) return
  const name=prompt('Новое название трека:',t.name); if(!name) return
  t.name=name.trim(); await save(); render()
 }
 $('#delTrackBtn').onclick=async()=>{
+ if(!requireFile()) return
  if(data.tracks.length<=1){ alert('Должен остаться хотя бы один трек'); return}
  const t=getTrack(); if(!confirm(`Удалить трек "${t.name}" и все его авто?`)) return
  data.tracks=data.tracks.filter(x=>x.id!==t.id); data.activeId=data.tracks[0].id; await save(); render()
 }
 searchEl.addEventListener('input',render)
 sortEl.addEventListener('change',render)
-$('#addBtn').onclick=()=>openDlg()
-$('#exportBtn').onclick=()=>{
- const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'})
- const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`ac-tracker-${getTrack().name.replace(/\W+/g,'_')}.json`; a.click()
-}
-$('#importFile').addEventListener('change',e=>{
- const f=e.target.files[0]; if(!f) return
- const r=new FileReader(); r.onload=async()=>{ try{ let j=JSON.parse(r.result); if(j.tracks){ j.tracks=j.tracks.map(t=> ({...t,cars:(t.cars||[]).map(norm)})); data=j; if(!data.activeId) data.activeId=data.tracks[0].id } else if(j.cars){ const tr={id:Date.now(),name:j.track||'Import',cars:j.cars.map(norm)}; data.tracks.push(tr); data.activeId=tr.id } else throw 0; await save(); render()}catch{alert('Неверный JSON')}}; r.readAsText(f)
-})
+$('#addBtn').onclick=()=>{ if(requireFile()) openDlg() }
 function renderPreviews(){
  previews.innerHTML=photoList.map((src,i)=> `<div class="pwrap"><img src="${src}"><button type="button" class="rm" data-i="${i}">✕</button></div>`).join('')
  previews.querySelectorAll('.rm').forEach(b=> b.onclick=()=>{ photoList.splice(+b.dataset.i,1); renderPreviews() })
@@ -83,6 +123,7 @@ function openDlg(car){
 }
 form.addEventListener('submit',async e=>{
  e.preventDefault()
+ if(!requireFile()) return
  const fd=new FormData(form)
  if(!fd.get('name').trim() || !fd.get('code').trim() || !fd.get('best').trim()){ alert('Заполни: Название, Код и Лучший круг'); return }
  const extra=$('#photoPath').value.trim()
@@ -169,8 +210,9 @@ function renderDetailChart(c){
 $('#detailClose').onclick=closeDetail
 detail.addEventListener('click',e=>{ if(e.target===detail) closeDetail() })
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&detail.classList.contains('open')) closeDetail() })
-$('#detailEdit').onclick=()=>{ const id=+detail.dataset.cid; closeDetail(); const cc=getCars().find(x=>x.id===id); openDlg(cc) }
+$('#detailEdit').onclick=()=>{ if(!requireFile()) return; const id=+detail.dataset.cid; closeDetail(); const cc=getCars().find(x=>x.id===id); openDlg(cc) }
 $('#detailAc').onclick=async()=>{
+ if(!requireFile()) return
  const id=+detail.dataset.cid; const c=getCars().find(x=>x.id===id); if(!c) return
  const inp=document.createElement('input'); inp.type='file'; inp.accept='.json'; inp.onchange=async()=>{
   const f=inp.files[0]; if(!f) return
@@ -286,7 +328,7 @@ if(cmpA) cmpA.addEventListener('change',renderCmp)
 if(cmpB) cmpB.addEventListener('change',renderCmp)
 if($('#cmpSwap')) $('#cmpSwap').onclick=()=>{ const t=cmpA.value; cmpA.value=cmpB.value; cmpB.value=t; renderCmp() }
 window.cmpSelect=(id)=>{ if(!cmpA||!cmpB) return; cmpA.value=id; renderCmp(); document.querySelector('.compare').scrollIntoView({behavior:'smooth'}) }
-window.edit=id=>{ const c=getCars().find(x=>x.id===id); openDlg(c); }
-window.dup=async id=>{ const c=getCars().find(x=>x.id===id); const n={...c,id:Date.now(),name:c.name+' copy'}; getCars().push(n); await save(); render() }
-window.del=async id=>{ if(!confirm('Удалить?')) return; const t=getTrack(); t.cars=t.cars.filter(c=>c.id!==id); await save(); render() }
+window.edit=id=>{ if(!requireFile()) return; const c=getCars().find(x=>x.id===id); openDlg(c); }
+window.dup=async id=>{ if(!requireFile()) return; const c=getCars().find(x=>x.id===id); const n={...c,id:Date.now(),name:c.name+' copy'}; getCars().push(n); await save(); render() }
+window.del=async id=>{ if(!requireFile()) return; if(!confirm('Удалить?')) return; const t=getTrack(); t.cars=t.cars.filter(c=>c.id!==id); await save(); render() }
 loadFileData().then(()=>{ render() })
