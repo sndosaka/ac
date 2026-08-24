@@ -1,4 +1,3 @@
-const KEY='ac_tracker_v3'
 const $=s=>document.querySelector(s)
 const grid=$('#grid'), tbody=$('#tbody'), searchEl=$('#search'), sortEl=$('#sort'), statsEl=$('#stats')
 const dlg=$('#dlg'), form=$('#form'), previews=$('#previews')
@@ -6,78 +5,26 @@ const lb=$('#lightbox'), lbImg=$('#lbImg'), lbTop=$('#lbTop')
 const cmpA=$('#cmpA'), cmpB=$('#cmpB'), cmpBox=$('#cmpBox')
 const detail=$('#detail'), detailMain=$('#detailMain'), detailThumbs=$('#detailThumbs'), detailTitle=$('#detailTitle'), detailSub=$('#detailSub'), detailSpecs=$('#detailSpecs'), detailMeta=$('#detailMeta'), detailFolder=$('#detailFolder'), detailCounter=$('#detailCounter'), detailTimes=$('#detailTimes')
 const trackTabsEl=$('#trackTabs')
-let data={tracks:[
- {id:1,name:'Monza',air:'20.2±1.3',road:'28.0±1.4',wind:'4.05±4.05',cars:[
-  {id:1,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best:'',avg:'',note:'розовый Rexy #77',photos:['img/porsche_roxy_small.jpg','img/porsche_roxy.jpg']},
-  {id:2,name:'Ferrari 488 GT3 EVO',code:'ferrari_488_gt3_evo',hp:600,nm:700,kg:1280,drive:'Задний',best:'',avg:'',note:'быстрее на прямой',photos:[]},
-  {id:3,name:'BMW M4 GT3',code:'bmw_m4_gt3',hp:590,nm:700,kg:1310,drive:'Задний',best:'',avg:'',note:'',photos:[]},
- ]},
- {id:2,name:'Spa',air:'20.2±1.3',road:'28.0±1.4',wind:'4.05±4.05',cars:[
-  {id:11,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best:'',avg:'',note:'Spa — Eau Rouge стабильно',photos:['img/porsche_roxy_small.jpg']},
- ]},
- {id:3,name:'Nurburgring GP',air:'20.2±1.3',road:'28.0±1.4',wind:'4.05±4.05',cars:[
-  {id:21,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best:'',avg:'',note:'Nürburgring GP — средний сектор',photos:['img/porsche_roxy_small.jpg']},
- ]},
- {id:4,name:'Silverstone',air:'20.2±1.3',road:'28.0±1.4',wind:'4.05±4.05',cars:[
-  {id:31,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best:'',avg:'',note:'Silverstone — Maggots/Becketts',photos:['img/porsche_roxy_small.jpg']},
- ]},
- {id:5,name:'Bathurst',air:'20.2±1.3',road:'28.0±1.4',wind:'4.05±4.05',cars:[
-  {id:41,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best:'',avg:'',note:'Bathurst — гора',photos:['img/porsche_roxy_small.jpg']},
- ]},
- {id:6,name:'Brands Hatch GP',air:'20.2±1.3',road:'28.0±1.4',wind:'4.05±4.05',cars:[
-  {id:51,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best:'',avg:'',note:'Brands — короткая',photos:['img/porsche_roxy_small.jpg']},
- ]},
-], activeId:1}
+let data={tracks:[], activeId:null}
 let editId=null, photoList=[]
 let detailChartInst=null, detailIdx=0
 function norm(c){ if(c.photos&&Array.isArray(c.photos)) return c; if(c.photo) return {...c, photos:[c.photo]}; return {...c, photos:[]}}
 function getTrack(){ return data.tracks.find(t=>t.id===data.activeId) || data.tracks[0] }
 function getCars(){ const t=getTrack(); return t? t.cars : [] }
-function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open('ac_tracker_db',1); r.onupgradeneeded=()=> r.result.createObjectStore('kv'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error) }) }
-async function idbGet(){ try{ const db=await idb(); return await new Promise((res,rej)=>{ const tx=db.transaction('kv','readonly'); const st=tx.objectStore('kv'); const q=st.get(KEY); q.onsuccess=()=>res(q.result||null); q.onerror=()=>rej(q.error)}) }catch(e){return null}}
-async function idbSet(val){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction('kv','readwrite'); const st=tx.objectStore('kv'); const q=st.put(val,KEY); q.onsuccess=()=>res(); q.onerror=()=>rej(q.error)})}
-function loadLS(){ const keys=['ac_tracker_v2','ac_tracker_v1']; for(const k of keys){ try{ const v=JSON.parse(localStorage.getItem(k)); if(v) return {key:k,val:v}}catch{} } return null}
-async function loadData(){
+async function save(){ /* Изменения сохраняются через экспорт JSON. */ }
+async function loadFileData(){
  try{
-  const v=await idbGet()
-  if(v && v.tracks && v.tracks.length){
-   data={tracks:v.tracks.map(t=> ({...t, cars:(t.cars||[]).map(norm)})), activeId:v.activeId||v.tracks[0].id}
-   if(!data.tracks.find(t=>t.id===data.activeId)) data.activeId=data.tracks[0].id
-   let fixed=false
-  for(const tr of data.tracks){ if(!tr.air){ tr.air='20.2±1.3'; tr.road='28.0±1.4'; tr.wind='4.05±4.05'; fixed=true }}
-  for(const tr of data.tracks){ for(const c of tr.cars){ if(!c.photos||!c.photos.length){ if(c.name.toLowerCase().includes('porsche')){ c.photos=['img/porsche_roxy_small.jpg']; fixed=true }}}}
-  for(const tr of data.tracks){ for(const c of tr.cars){ if(['Spa','Nurburgring GP','Silverstone','Bathurst','Brands Hatch GP'].includes(tr.name) && c.code==='porsche_911_gt3_r' && ['2:18.420','1:55.880','1:58.240','2:02.150','1:23.765'].includes(c.best)){ c.best=''; c.avg=''; fixed=true } }}
-  for(const tr of data.tracks){ if(tr.name==='Monza'){ for(const c of tr.cars){ if(['1:42.315','1:41.902','1:43.105'].includes(c.best)){ c.best=''; c.avg=''; fixed=true } }}}
-  const demo=[['Spa','',''],['Nurburgring GP','',''],['Silverstone','',''],['Bathurst','',''],['Brands Hatch GP','','']]
-  for(const [nm,best,avg] of demo){ if(!data.tracks.find(tr=>tr.name===nm)){ const id=Date.now()+Math.floor(Math.random()*10000); data.tracks.push({id,name:nm,cars:[{id:id+1,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best,avg,note:nm,photos:['img/porsche_roxy_small.jpg']}] }); fixed=true }}
-  if(fixed) await idbSet(data)
-  return}
-  if(v && v.cars && v.cars.length){ const tr={id:Date.now(),name:v.track||'Monza',cars:v.cars.map(norm)}; for(const c of tr.cars){ if(!c.photos||!c.photos.length){ if(c.name.toLowerCase().includes('porsche')) c.photos=['img/porsche_roxy_small.jpg'] }}; data={tracks:[tr], activeId:tr.id}; await idbSet(data); return}
-  const ls=loadLS()
-  if(ls){
-   const j=ls.val
-   if(j.tracks && j.tracks.length){
-    data={tracks:j.tracks.map(t=> ({...t,cars:(t.cars||[]).map(norm)})), activeId:j.activeId||j.tracks[0].id}
-    if(!data.tracks.find(t=>t.id===data.activeId)) data.activeId=data.tracks[0].id
-    let f=false; for(const tr of data.tracks){ for(const c of tr.cars){ if(!c.photos||!c.photos.length){ if(c.name.toLowerCase().includes('porsche')){ c.photos=['img/porsche_roxy_small.jpg']; f=true }}}}
-    if(f) await idbSet(data)
-    return}
-   if(j.cars && j.cars.length){
-    const tr={id:Date.now(),name:j.track||'Monza',cars:j.cars.map(c=>{ const n=norm(c); if(!n.photos||!n.photos.length){ if(n.name.toLowerCase().includes('porsche')) n.photos=['img/porsche_roxy_small.jpg'] } return n})}
-    data={tracks:[tr], activeId:tr.id}; await idbSet(data); return}
-  }
-  if(!data.tracks || !data.tracks.length || data.tracks.every(t=>!t.cars||!t.cars.length)){
-   data={tracks:[{id:Date.now(),name:'Monza',air:'20.2±1.3',road:'28.0±1.4',wind:'4.05±4.05',cars:[
-    {id:1,name:'Porsche 911 GT3 R #77',code:'porsche_911_gt3_r',hp:550,nm:480,kg:1220,drive:'Задний',best:'',avg:'',note:'розовый Rexy #77',photos:['img/porsche_roxy_small.jpg','img/porsche_roxy.jpg']},
-    {id:2,name:'Ferrari 488 GT3 EVO',code:'ferrari_488_gt3_evo',hp:600,nm:700,kg:1280,drive:'Задний',best:'',avg:'',note:'быстрее на прямой',photos:[]},
-    {id:3,name:'BMW M4 GT3',code:'bmw_m4_gt3',hp:590,nm:700,kg:1310,drive:'Задний',best:'',avg:'',note:'',photos:[]},
-   ]}], activeId:0}; data.activeId=data.tracks[0].id; await idbSet(data)
-  } else {
-   await idbSet(data)
-  }
- }catch(e){ console.error('loadData err',e); }
+  const response=await fetch('./data.json', {cache:'no-store'})
+  if(!response.ok) throw new Error(`HTTP ${response.status}`)
+  const source=await response.json()
+  if(!source.tracks || !source.tracks.length) throw new Error('В data.json нет треков')
+  data={tracks:source.tracks.map(t=> ({...t, cars:(t.cars||[]).map(norm)})), activeId:source.activeId||source.tracks[0].id}
+  if(!data.tracks.find(t=>t.id===data.activeId)) data.activeId=data.tracks[0].id
+ }catch(e){
+  console.error('loadFileData err',e)
+  alert(`Не удалось загрузить data.json: ${e.message}`)
+ }
 }
-async function save(){ try{ await idbSet(data); localStorage.setItem(KEY, JSON.stringify(data)) }catch(e){ alert('Ошибка сохранения: '+e.message)}}
 function parseTime(s){ if(!s) return null; s=s.trim().replace(',',''); let m=s.match(/^(\d+):(\d{1,2})\.(\d{1,3})$/); if(m) return (+m[1])*60000+(+m[2])*1000+(+m[3].padEnd(3,'0'))*1; m=s.match(/^(\d+):(\d{1,2})$/); if(m) return (+m[1])*60000+(+m[2])*1000; return null}
 function fmtDiff(ms){ if(ms==null) return ''; if(ms===0) return 'лидер'; let s=Math.floor(ms/1000),mil=ms%1000,m=Math.floor(s/60),sec=s%60; return `+${m}:${String(sec).padStart(2,'0')}.${String(mil).padStart(3,'0')}` }
 function pwr(hp,kg){ return hp&&kg ? Math.round(hp/kg*1000):null }
@@ -342,4 +289,4 @@ window.cmpSelect=(id)=>{ if(!cmpA||!cmpB) return; cmpA.value=id; renderCmp(); do
 window.edit=id=>{ const c=getCars().find(x=>x.id===id); openDlg(c); }
 window.dup=async id=>{ const c=getCars().find(x=>x.id===id); const n={...c,id:Date.now(),name:c.name+' copy'}; getCars().push(n); await save(); render() }
 window.del=async id=>{ if(!confirm('Удалить?')) return; const t=getTrack(); t.cars=t.cars.filter(c=>c.id!==id); await save(); render() }
-loadData().then(()=>{ render() })
+loadFileData().then(()=>{ render() })
