@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AC Tracker — локальный сайт</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">AC</div>
+    <div>
+      <h1>Assetto Corsa <span>Tracker</span></h1>
+      <p>Локальный трекер кругов • один трек — все авто</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    <button id="addBtn">+ Добавить авто</button>
+    <button class="ghost" id="exportBtn">Экспорт JSON</button>
+    <label class="ghost btn-file">Импорт <input type="file" id="importFile" accept=".json" hidden></label>
+  </div>
+</header>
+
+<main>
+  <section class="track-tabs-wrap">
+    <div id="trackTabs" class="track-tabs"></div>
+    <button class="ghost" id="addTrackBtn">+ Трек</button>
+    <button class="ghost" id="renameTrackBtn">✎</button>
+    <button class="ghost" id="delTrackBtn">🗑</button>
+  </section>
+
+  <section class="controls">
+    <input id="search" placeholder="Поиск по названию или коду...">
+    <select id="sort">
+      <option value="best">Сорт: лучший круг ↑</option>
+      <option value="avg">Сорт: средний круг ↑</option>
+      <option value="power">Сорт: мощность ↓</option>
+      <option value="pwr">Сорт: кг/л.с. ↑</option>
+      <option value="name">Сорт: имя А-Я</option>
+    </select>
+    <span id="stats" class="stats"></span>
+  </section>
+
+  <section class="grid" id="grid"></section>
+
+  <section class="charts">
+    <div class="chart-box"><h3>Рейтинг — лучший круг</h3><canvas id="chartTime"></canvas></div>
+    <div class="chart-box"><h3>Вес/Мощн vs Время <span style="font-weight:400;color:#9aa3b8">— чем левее/ниже тем лучше</span></h3><canvas id="chartScatter"></canvas></div>
+  </section>
+
+  <section class="compare">
+    <h3>Сравнение авто — выбери 2</h3>
+    <div class="compare-ctrl">
+      <select id="cmpA"></select>
+      <span style="color:#9aa3b8">vs</span>
+      <select id="cmpB"></select>
+      <button class="ghost" id="cmpSwap">⇄</button>
+    </div>
+    <div id="cmpBox" class="cmp-box"></div>
+  </section>
+
+  <section class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th><th>Фото</th><th>Авто / Код</th><th>ТТХ</th><th>Лучший</th><th>Средний</th><th>Отставание</th><th></th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <form id="form" novalidate>
+    <h3 id="dlgTitle">Добавить авто</h3>
+    <div class="form-grid">
+      <label>Название авто*<input required name="name" placeholder="Porsche 911 GT3 R"></label>
+      <label>Код авто (папка content/cars)*<input required name="code" placeholder="ks_porsche_911_gt3_r" style="font-family:monospace"></label>
+      <label>Мощность, л.с.<input name="hp" type="number" placeholder="550"></label>
+      <label>Крутящий, Нм<input name="nm" type="number" placeholder="480"></label>
+      <label>Вес, кг<input name="kg" type="number" placeholder="1220"></label>
+      <label>Привод<select name="drive"><option>Задний</option><option>Полный</option><option>Передний</option></select></label>
+      <label>Лучший круг*<input required name="best" placeholder="1:42.315"></label>
+      <label>Средний круг (5 кругов)<input name="avg" placeholder="1:42.890"></label>
+      <label style="grid-column:1/-1">Фото (можно несколько, оригинал без сжатия) <input name="photo" type="file" accept="image/*" id="photoInput" multiple></label>
+      <label style="grid-column:1/-1">Или пути к файлам в папке img (через запятую) <input name="photoPath" id="photoPath" placeholder="img/porsche_roxy.jpg, img/porsche_roxy2.jpg"></label>
+      <div id="previews" class="previews"></div>
+      <label style="grid-column:1/-1">Заметка<textarea name="note" rows="2" placeholder="поведение, шины, темп..."></textarea></label>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" onclick="dlg.close()">Отмена</button>
+      <button type="submit" id="saveBtn">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="detail" class="detail" aria-hidden="true">
+  <button class="lb-btn detail-close" id="detailClose">✕</button>
+  <div class="detail-inner">
+    <div class="detail-top">
+      <div class="detail-gallery">
+        <img id="detailMain" class="detail-main" alt="">
+        <div id="detailCounter" class="detail-counter"></div>
+        <div class="detail-nav"><button id="detailPrev">‹</button><button id="detailNext">›</button></div>
+        <div id="detailThumbs" class="detail-thumbs"></div>
+      </div>
+      <div class="detail-info">
+        <h2 id="detailTitle"></h2>
+        <div id="detailSub" class="sub"></div>
+        <div class="detail-actions">
+          <button class="ghost" id="detailEdit">Изм. данные</button>
+          <button class="ghost" id="detailAc">Подтянуть из AC</button>
+          <span id="detailFolder" style="font-family:monospace;font-size:11px;color:#93c5fd;align-self:center"></span>
+        </div>
+        <div id="detailMeta" class="detail-meta"></div>
+      </div>
+    </div>
+    <div class="detail-bottom" style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+      <div class="detail-box">
+        <h3>Specifications</h3>
+        <div id="detailSpecs" class="spec-grid small"></div>
+        <h3 style="margin-top:14px">Power & Torque</h3>
+        <canvas id="detailChart" height="190"></canvas>
+      </div>
+      <div class="detail-box">
+        <h3>Times by Tracks <span style="font-weight:400;text-transform:none;letter-spacing:0;color:#9aa3b8">— эта же машина</span></h3>
+        <div id="detailTimes"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="lightbox" class="lightbox" aria-hidden="true">
+  <img id="lbImg" class="lb-img" alt="">
+  <div id="lbTop" class="lb-top"></div>
+  <button class="lb-btn lb-close" id="lbClose" aria-label="Закрыть">✕</button>
+  <div class="lb-ui">
+    <button class="lb-btn" id="lbPrev" aria-label="Назад">‹</button>
+    <button class="lb-btn" id="lbNext" aria-label="Вперед">›</button>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
