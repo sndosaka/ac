@@ -8,7 +8,10 @@ const connectFileBtn=$('#connectFileBtn'), fileStatus=$('#fileStatus')
 let data={tracks:[], activeId:null}
 let dataFileHandle=null
 let fileReady=false
+let dataFileFormat='json'
+let dataStorageMode='monolith'
 let saveQueue=Promise.resolve()
+const telemetryLoadPromises=new Map()
 const HANDLE_DB='ac_tracker_file_handle'
 function requireFile(){
  if(dataFileHandle && fileReady) return true
@@ -39,6 +42,60 @@ function parseJsonLenient(text){
   }
  }
 }
+function isGzip(bytes){ return bytes.length>=2 && bytes[0]===0x1f && bytes[1]===0x8b }
+async function decodeDataFile(file){
+ const bytes=new Uint8Array(await file.arrayBuffer())
+ if(isGzip(bytes)){
+  if(!window.DecompressionStream) throw new Error('Этот браузер не умеет распаковывать gzip. Используйте Chrome или Edge.')
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+  const decoded=await new Response(stream).arrayBuffer()
+  return {text:new TextDecoder().decode(decoded),format:'gzip'}
+ }
+ return {text:new TextDecoder().decode(bytes),format:'json'}
+}
+async function encodeDataFile(text,format){
+ if(format!=='gzip') return text
+ if(!window.CompressionStream) throw new Error('Этот браузер не умеет сжимать gzip. Используйте Chrome или Edge.')
+ const stream=new Blob([new TextEncoder().encode(text)]).stream().pipeThrough(new CompressionStream('gzip'))
+ return await new Response(stream).arrayBuffer()
+}
+function isLightSource(source){
+ return !source.tracks.some(t=>(t.cars||[]).some(c=>c.telemetry?.trace))
+}
+function dataForSave(){
+ if(dataStorageMode!=='light') return data
+ const snapshot=JSON.parse(JSON.stringify(data))
+ snapshot.tracks.forEach(track=>track.cars.forEach(car=>{ if(car.telemetry) delete car.telemetry.trace }))
+ return snapshot
+}
+function telemetryFolderName(track){
+ return track.name.trim().replace(/[\\/:*?"<>|]+/g,'_').replace(/\s+/g,'_')
+}
+async function loadTelemetrySidecar(car,track=getTrack()){
+ if(dataStorageMode!=='light' || !track || car.telemetry?.trace) return false
+ const key=`${track.id}:${car.code}`
+ if(telemetryLoadPromises.has(key)) return telemetryLoadPromises.get(key)
+ const promise=(async()=>{
+  const folder=encodeURIComponent(telemetryFolderName(track))
+  const names=[car.code,car.code.replace(/\./g,'_')].filter((name,i,all)=>name && all.indexOf(name)===i)
+  for(const name of names){
+   for(const ext of ['.json','.json.gz']){
+    try{
+     const response=await fetch(`telemetry/${folder}/${encodeURIComponent(name)}${ext}`,{cache:'no-store'})
+     if(!response.ok) continue
+     const decoded=await decodeDataFile(await response.blob())
+     const sidecar=parseJsonLenient(decoded.text)
+     if(!sidecar.trace) continue
+     car.telemetry={...(car.telemetry||{}),...sidecar,trace:sidecar.trace}
+     return true
+    }catch(e){ console.warn(`Не удалось загрузить telemetry для ${car.code}`,e) }
+   }
+  }
+  return false
+ })()
+ telemetryLoadPromises.set(key,promise)
+ return promise
+}
 async function save(){
  if(!dataFileHandle || !fileReady){
   setFileStatus('Нет доступа на запись')
@@ -53,8 +110,9 @@ async function save(){
  }
  saveQueue=saveQueue.then(async()=>{
   try{
+   const payload=await encodeDataFile(JSON.stringify(dataForSave(),null,2),dataFileFormat)
    const writable=await dataFileHandle.createWritable()
-   await writable.write(JSON.stringify(data,null,2))
+   await writable.write(payload)
    await writable.close()
    setFileStatus(`Сохранено: ${dataFileHandle.name}`, true)
    return true
@@ -62,7 +120,7 @@ async function save(){
    console.error('save err',e)
    fileReady=false
    setFileStatus('Ошибка сохранения')
-   alert(`Не удалось сохранить data.json: ${e.message}`)
+   alert(`Не удалось сохранить ${dataFileFormat==='gzip'?'data.json.gz':'data.json'}: ${e.message}`)
    return false
   }
  })
@@ -94,9 +152,12 @@ async function rememberHandle(handle){
 }
 async function readHandle(handle){
  if(!(await requestWriteAccess(handle))) throw new Error('Доступ на чтение и запись не разрешен')
- const source=JSON.parse(await (await handle.getFile()).text())
+ const decoded=await decodeDataFile(await handle.getFile())
+ const source=parseJsonLenient(decoded.text)
  applySource(source)
  dataFileHandle=handle
+ dataFileFormat=decoded.format
+ dataStorageMode=isLightSource(source)?'light':'monolith'
  fileReady=true
  setFileStatus(`Подключен: ${handle.name}`, true)
 }
@@ -117,14 +178,14 @@ connectFileBtn.onclick=async()=>{
   if(!handle){
    const [selected]=await window.showOpenFilePicker({
     multiple:false,
-    types:[{description:'JSON data file',accept:{'application/json':['.json']}}]
+     types:[{description:'JSON data file',accept:{'application/json':['.json','.json.gz'],'application/gzip':['.gz']}}]
    })
    await readHandle(selected)
    await rememberHandle(selected)
   }
   render()
  }catch(e){
-  if(e.name!=='AbortError') alert(`Не удалось подключить data.json: ${e.message}`)
+   if(e.name!=='AbortError') alert(`Не удалось подключить файл данных: ${e.message}`)
  }
 }
 async function restoreFileData(){
@@ -148,17 +209,112 @@ async function restoreFileData(){
   }
  }
  // fallback: загрузка через fetch (без записи) чтобы сайт не был пустым
- try{
-  const r=await fetch('data.json', {cache:'no-store'})
-  if(r.ok){
-   const j=await r.json()
-   applySource(j)
-   fileReady=false
-   setFileStatus('Открыт через fetch (только чтение) — для записи подключите файл', false)
+  for(const name of ['data_light.json','data.json','data.json.gz']){
+   try{
+    const r=await fetch(name, {cache:'no-store'})
+    if(!r.ok) continue
+    const decoded=await decodeDataFile(await r.blob())
+    applySource(parseJsonLenient(decoded.text))
+    dataFileFormat=decoded.format
+    dataStorageMode=name==='data_light.json'?'light':'monolith'
+    fileReady=false
+    setFileStatus('Открыт через fetch (только чтение) — для записи подключите файл', false)
+    break
+   }catch(e){ console.warn(`fetch ${name} failed`, e) }
   }
- }catch(e){ console.warn('fetch data.json failed', e) }
 }
 function parseTime(s){ if(!s) return null; s=s.trim().replace(',','.').replace(/:(\d{3})$/, '.$1'); let m=s.match(/^(\d+):(\d{1,2})\.(\d{1,3})$/); if(m) return (+m[1])*60000+(+m[2])*1000+(+m[3].padEnd(3,'0'))*1; m=s.match(/^(\d+):(\d{1,2})$/); if(m) return (+m[1])*60000+(+m[2])*1000; m=s.match(/^(\d+):(\d{1,2}):(\d{1,3})$/); if(m) return (+m[1])*60000+(+m[2])*1000+(+m[3].padEnd(3,'0'))*1; return null}
+let celebrationFrame=null, celebrationTimer=null
+let compareIds=[]
+function playFanfare(){
+ try{
+  const AudioCtx=window.AudioContext||window.webkitAudioContext
+  if(!AudioCtx) return
+  const ctx=new AudioCtx(), now=ctx.currentTime
+  const notes=[523.25,659.25,783.99,1046.5,783.99,1046.5]
+  notes.forEach((frequency,index)=>{
+   const osc=ctx.createOscillator(), gain=ctx.createGain(), start=now+index*.12
+   osc.type='triangle'; osc.frequency.value=frequency
+   gain.gain.setValueAtTime(.0001,start); gain.gain.exponentialRampToValueAtTime(.16,start+.025); gain.gain.exponentialRampToValueAtTime(.0001,start+.28)
+   osc.connect(gain).connect(ctx.destination); osc.start(start); osc.stop(start+.3)
+  })
+  setTimeout(()=>ctx.close(),1100)
+ }catch(e){ console.warn('Не удалось проиграть фанфару',e) }
+}
+function startFireworks(canvas){
+ const ctx=canvas.getContext('2d'), particles=[]
+ if(canvas._celebrationCleanup) canvas._celebrationCleanup()
+ const resize=()=>{ const ratio=window.devicePixelRatio||1; canvas.width=innerWidth*ratio; canvas.height=innerHeight*ratio; ctx.setTransform(ratio,0,0,ratio,0,0) }
+ const burst=(x,y,color)=>{ for(let i=0;i<42;i++){ const angle=Math.random()*Math.PI*2, speed=1.2+Math.random()*4.5; particles.push({x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,life:1,color,size:1+Math.random()*2}) } }
+ resize(); window.addEventListener('resize',resize)
+ const started=performance.now()
+ const draw=now=>{
+  const elapsed=now-started
+  if(elapsed<3600 && Math.random()<.08) burst(innerWidth*(.12+Math.random()*.76),innerHeight*(.1+Math.random()*.45),['#ff9b54','#f05252','#46d39a','#7db7ff'][Math.floor(Math.random()*4)])
+  ctx.clearRect(0,0,innerWidth,innerHeight)
+  for(let i=particles.length-1;i>=0;i--){ const p=particles[i]; p.x+=p.vx; p.y+=p.vy; p.vy+=.045; p.life-=.014; if(p.life<=0){particles.splice(i,1);continue} ctx.globalAlpha=p.life;ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,p.size,0,Math.PI*2);ctx.fill() }
+  ctx.globalAlpha=1
+  if(elapsed<4300) celebrationFrame=requestAnimationFrame(draw); else { window.removeEventListener('resize',resize); canvas._celebrationCleanup=null }
+ }
+ canvas._celebrationCleanup=()=>{ window.removeEventListener('resize',resize); if(celebrationFrame) cancelAnimationFrame(celebrationFrame) }
+ celebrationFrame=requestAnimationFrame(draw)
+}
+function closeCelebration(){
+ const el=document.getElementById('celebration'); if(!el) return
+ el.classList.remove('open'); el.setAttribute('aria-hidden','true')
+ if(celebrationFrame) cancelAnimationFrame(celebrationFrame)
+ const canvas=document.getElementById('celebrationCanvas'); if(canvas?._celebrationCleanup) canvas._celebrationCleanup()
+ if(celebrationTimer) clearTimeout(celebrationTimer)
+}
+function celebrateNewRecord(car){
+ const el=document.getElementById('celebration'); if(!el) return
+ const carEl=document.getElementById('celebrationCar'), timeEl=document.getElementById('celebrationTime'), canvas=document.getElementById('celebrationCanvas')
+ if(carEl) carEl.textContent=car.name
+ if(timeEl) timeEl.textContent=car.best||'Лучший круг'
+ el.classList.add('open'); el.setAttribute('aria-hidden','false'); startFireworks(canvas); playFanfare()
+ celebrationTimer=setTimeout(closeCelebration,5200)
+}
+document.getElementById('celebrationClose')?.addEventListener('click',closeCelebration)
+document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeCelebration() })
+function addRecordHistory(car,previousBest,previousText=null){
+ const nextBest=parseTime(car.best)
+ if(nextBest==null || (previousBest!=null && nextBest>=previousBest)) return
+ const history=Array.isArray(car.recordHistory)?car.recordHistory:[]
+ car.recordHistory=[...history,{previous:previousText,time:car.best,at:new Date().toISOString()}].slice(-20)
+}
+function stabilityInfo(car){
+ const best=parseTime(car.best), avg=parseTime(car.avg)
+ if(best==null || avg==null || avg<best) return null
+ return {gap:avg-best,text:`+${((avg-best)/1000).toFixed(3)} сек`}
+}
+function renderCompareBar(){
+ const bar=document.getElementById('compareBar'), count=document.getElementById('compareCount')
+ if(!bar||!count) return
+ compareIds=compareIds.filter(id=>getCars().some(car=>car.id===id))
+ count.textContent=compareIds.length
+ bar.hidden=!compareIds.length
+}
+function toggleCompare(id){
+ if(compareIds.includes(id)) compareIds=compareIds.filter(x=>x!==id)
+ else if(compareIds.length<2) compareIds.push(id)
+ else { alert('Для сравнения выберите не больше двух машин'); return }
+ renderCompareBar(); render()
+}
+function comparisonMetric(label,a,b,format=v=>v??'—'){
+ return `<div class="compare-row"><span>${label}</span><b>${format(a)}</b><b>${format(b)}</b></div>`
+}
+function openComparison(){
+ const cars=compareIds.map(id=>getCars().find(car=>car.id===id)).filter(Boolean)
+ if(cars.length!==2){ alert('Выберите две машины'); return }
+ const [a,b]=cars, content=document.getElementById('compareContent'), dlg=document.getElementById('compareDlg')
+ if(!content||!dlg) return
+ const score=(car)=>{ const s=stabilityInfo(car); return s?s.text:'—' }
+ content.innerHTML=`<div class="compare-names"><div>${a.name}<small>${a.code}</small></div><div>${b.name}<small>${b.code}</small></div></div><div class="compare-table">${comparisonMetric('Лучший круг',a.best,b.best)}${comparisonMetric('Средний круг',a.avg,b.avg)}${comparisonMetric('Отрыв среднего',score(a),score(b))}${comparisonMetric('Мощность',a.hp?`${a.hp} л.с.`:'—',b.hp?`${b.hp} л.с.`:'—')}${comparisonMetric('Вес',a.kg?`${a.kg} кг`:'—',b.kg?`${b.kg} кг`:'—')}${comparisonMetric('Кг/л.с.',kgph(a.hp,a.kg)||'—',kgph(b.hp,b.kg)||'—')}${comparisonMetric('Рейтинг',a.rating?`${a.rating}/5`:'—',b.rating?`${b.rating}/5`:'—')}${comparisonMetric('Рекорды',a.recordHistory?.length||0,b.recordHistory?.length||0)}</div>`
+ if(dlg.showModal) dlg.showModal(); else dlg.setAttribute('open','')
+}
+document.getElementById('compareBtn')?.addEventListener('click',openComparison)
+document.getElementById('compareClear')?.addEventListener('click',()=>{ compareIds=[]; renderCompareBar(); render() })
+document.getElementById('compareClose')?.addEventListener('click',()=>document.getElementById('compareDlg')?.close())
 function fmtDiff(ms){ if(ms==null) return ''; if(ms===0) return 'лидер'; let s=Math.floor(ms/1000),mil=ms%1000,m=Math.floor(s/60),sec=s%60; return `+${m}:${String(sec).padStart(2,'0')}.${String(mil).padStart(3,'0')}` }
 function pwr(hp,kg){ return hp&&kg ? Math.round(hp/kg*1000):null }
 function kgph(hp,kg){ return hp&&kg ? (kg/hp).toFixed(2) : null }
@@ -284,12 +440,15 @@ form.addEventListener('submit',async e=>{
    }
   }
  }
- if(!bestVal && !telemetryToSave){ alert('Укажи Лучший круг или загрузи телеметрию'); return }
- const obj={ id:editId||Date.now(), name:fd.get('name').trim(), code:fd.get('code').trim(), hp:+fd.get('hp')||0, nm:+fd.get('nm')||0, kg:+fd.get('kg')||0, drive:fd.get('drive'), best:bestVal, avg:avgVal, note:fd.get('note').trim(), photos:[...photoList] }
+  if(!bestVal && !telemetryToSave){ alert('Укажи Лучший круг или загрузи телеметрию'); return }
+  const existing=editId ? getCars().find(c=>c.id===editId) : null
+  const previousBest=parseTime(existing?.best)
+  const nextBest=parseTime(bestVal)
+  const newRecord=nextBest!=null && (previousBest==null || nextBest<previousBest)
+ const obj={ ...(existing||{}), id:editId||Date.now(), name:fd.get('name').trim(), code:fd.get('code').trim(), hp:+fd.get('hp')||0, nm:+fd.get('nm')||0, kg:+fd.get('kg')||0, drive:fd.get('drive'), best:bestVal, avg:avgVal, note:fd.get('note').trim(), photos:[...photoList] }
  if(telemetryToSave){
   if(editId){
-   const existing=getCars().find(c=>c.id===editId)
-   const oldCount=existing?.telemetry?.cumCount, oldSum=existing?.telemetry?.cumSum
+    const oldCount=existing?.telemetry?.cumCount, oldSum=existing?.telemetry?.cumSum
    const comp=dlgParsedTelemetry.laps.filter(l=>l.isComplete)
    if(comp.length && oldCount!=null && oldSum!=null){
     const sumSec=comp.reduce((s,l)=>s+l.lapTime,0)
@@ -307,12 +466,15 @@ form.addEventListener('submit',async e=>{
   }
   obj.telemetry=telemetryToSave
  } else if(editId){
-  const existing=getCars().find(c=>c.id===editId)
-  if(existing && existing.telemetry) obj.telemetry=existing.telemetry
- }
- const cars=getCars()
- if(editId){ const i=cars.findIndex(c=>c.id===editId); cars[i]=obj } else cars.push(obj)
- await save(); dlg.close(); render()
+   if(existing && existing.telemetry) obj.telemetry=existing.telemetry
+  }
+  const cars=getCars()
+  const index=editId ? cars.findIndex(c=>c.id===editId) : -1
+  if(newRecord) addRecordHistory(obj,previousBest,existing?.best||null)
+  if(editId) cars[index]=obj; else cars.push(obj)
+  if(await save()){ dlg.close(); render(); if(newRecord) celebrateNewRecord(obj) }
+ else if(editId) cars[index]=existing
+ else cars.pop()
 })
 dlg.addEventListener('click',e=>{
  if(e.target===dlg){
@@ -356,6 +518,30 @@ function setRatingForCode(code, rating, review){
  for(const tr of data.tracks){ for(const car of tr.cars){ if(car.code===code){ car.rating=rating; car.review=review; changed=true } } }
  return changed
 }
+let reviewSaveTimer=null
+async function saveCurrentRating(){
+ if(!dataFileHandle || !fileReady){
+  const status=document.getElementById('ratingSaveStatus')
+  if(status) status.textContent='Подключите файл для сохранения'
+  return
+ }
+ const code=document.getElementById('detailFolder')?.textContent?.trim()
+ if(!code) return
+ const starsEl=document.getElementById('detailStars')
+ const pending=starsEl?.dataset?.pending ? +starsEl.dataset.pending : null
+ const cur=getRatingForCode(code)
+ const rating=pending!=null ? pending : cur.rating
+ const review=document.getElementById('detailReview')?.value?.trim()||''
+ if(!rating && !review) return
+ const previous=data.tracks.flatMap(t=>t.cars).filter(c=>c.code===code).map(c=>({car:c,rating:c.rating,review:c.review}))
+ setRatingForCode(code,rating||cur.rating||0,review)
+ if(!await save()){
+  previous.forEach(({car,rating,review})=>{ if(rating==null) delete car.rating; else car.rating=rating; if(review==null) delete car.review; else car.review=review })
+  return
+ }
+ const status=document.getElementById('ratingSaveStatus')
+ if(status) status.textContent='Сохранено автоматически'
+}
 function renderStars(el, rating, interactive){
  if(!el) return
  const full='★', empty='☆'
@@ -378,7 +564,8 @@ function renderStars(el, rating, interactive){
    el.dataset.pending=v
    // зафиксировать выбор
    el.querySelectorAll('span').forEach((sp,idx)=>{ sp.textContent=idx < v ? full : empty; sp.style.color=idx < v ? '#f59e0b' : '#334155' })
-   if(valEl) valEl.textContent=v+'/5 — нажми Сохранить'
+    if(valEl) valEl.textContent=v+'/5 — сохраняется...'
+    saveCurrentRating()
   }
  })
  el.onmouseleave=()=>{
@@ -387,7 +574,7 @@ function renderStars(el, rating, interactive){
   const pending=el.dataset.pending ? parseInt(el.dataset.pending,10) : null
   const use=pending!=null ? pending : cur
   el.querySelectorAll('span').forEach((sp,idx)=>{ sp.textContent=idx < use ? full : empty; sp.style.color=idx < use ? '#f59e0b' : '#334155' })
-  if(valEl) valEl.textContent=use? use+'/5 — нажми Сохранить' : (cur? cur+'/5' : 'нет оценки')
+   if(valEl) valEl.textContent=use? use+'/5' : (cur? cur+'/5' : 'нет оценки')
  }
 }
 function openDetail(id){
@@ -410,8 +597,12 @@ function openDetail(id){
    rows.push(`<div class="times-row ${isActive?'active':''}"><div><div class="times-track">${tr.name} ${isActive?'<span style="color:#ef4444">• сейчас</span>':''}</div><div class="times-avg">${found.name}</div></div><div style="text-align:right"><div class="times-best">${best}</div><div class="times-avg">${avg} avg</div></div></div>`)
   }
  }
- if(!rows.length) detailTimes.innerHTML='<div style="color:#9aa3b8;font-size:13px">Пока только на этом треке. Добавь эту же машину (тот же код) на другой трек — здесь появятся времена для сравнения.</div>'
- else detailTimes.innerHTML=`<div class="times-list">${rows.join('')}</div><div style="margin-top:10px;color:#9aa3b8;font-size:11px">Подсказка: одинаковый <code style="color:#93c5fd">${code}</code> на разных треках связывает результаты</div>`
+  if(!rows.length) detailTimes.innerHTML='<div style="color:#9aa3b8;font-size:13px">Пока только на этом треке. Добавь эту же машину (тот же код) на другой трек — здесь появятся времена для сравнения.</div>'
+  else detailTimes.innerHTML=`<div class="times-list">${rows.join('')}</div><div style="margin-top:10px;color:#9aa3b8;font-size:11px">Подсказка: одинаковый <code style="color:#93c5fd">${code}</code> на разных треках связывает результаты</div>`
+  const stability=stabilityInfo(c), stabilityEl=document.getElementById('detailStability')
+  if(stabilityEl) stabilityEl.innerHTML=stability?`<span>Стабильность</span><b>${stability.text}</b><small>разница между средним и лучшим кругом</small>`:'<span>Стабильность</span><small>нужно лучшее и среднее время</small>'
+  const historyEl=document.getElementById('detailHistory'), history=Array.isArray(c.recordHistory)?c.recordHistory:[]
+  if(historyEl) historyEl.innerHTML=history.length?`<h3>История рекордов</h3><div class="history-list">${history.slice().reverse().map(item=>`<div class="history-row"><span>${item.at?new Date(item.at).toLocaleDateString('ru-RU'):''}</span><b>${item.time||'—'}</b><small>${item.previous?`было ${item.previous}`:'первый результат'}</small></div>`).join('')}</div>`:'<div class="history-empty">История улучшений появится после нового рекорда</div>'
  function showDetailIdx(i){ detailIdx=i; detailMain.src=ph[i]; detailCounter.textContent=`${i+1} / ${ph.length}`; detailThumbs.querySelectorAll('img').forEach((x,xi)=> x.classList.toggle('active', xi===i)) }
  if(ph.length){
   detailThumbs.innerHTML=ph.map((s,i)=> `<img src="${s}" class="${i===0?'active':''}" data-i="${i}">`).join('')
@@ -421,7 +612,10 @@ function openDetail(id){
   $('#detailNext').onclick=(e)=>{ e.stopPropagation(); showDetailIdx((detailIdx+1)%ph.length) }
   let sx2=0; detailMain.addEventListener('touchstart',e=> sx2=e.touches[0].clientX, {passive:true}); detailMain.addEventListener('touchend',e=>{ const dx=e.changedTouches[0].clientX - sx2; if(Math.abs(dx)>40) showDetailIdx((detailIdx + (dx<0?1:-1) + ph.length)%ph.length) }, {passive:true})
  } else { detailMain.src=''; detailThumbs.innerHTML='<span style="color:#9aa3b8;font-size:12px">нет фото — добавь через Изм.</span>'; detailCounter.textContent=''}
-   detail.classList.add('open'); setTimeout(()=> renderDetailChart(c), 50); setTimeout(()=> updateTelemetryBox(c), 80); document.body.style.overflow='hidden'; detail.dataset.cid=c.id
+    detail.classList.add('open'); setTimeout(()=> renderDetailChart(c), 50); setTimeout(()=> updateTelemetryBox(c), 80); document.body.style.overflow='hidden'; detail.dataset.cid=c.id
+    loadTelemetrySidecar(c).then(loaded=>{
+     if(loaded && detail.dataset.cid==c.id){ updateTelemetryBox(c); renderCharts(filtered()) }
+    })
    // рейтинг общий по коду — после открытия чтобы элемент был видим
    setTimeout(()=>{
     const rd2=getRatingForCode(c.code)
@@ -431,23 +625,12 @@ function openDetail(id){
    }, 100)
 }
 function closeDetail(){ detail.classList.remove('open'); document.body.style.overflow=''; if(detailChartInst) {detailChartInst.destroy(); detailChartInst=null} if(telemetryChartInst){ telemetryChartInst.destroy(); telemetryChartInst=null } }
-document.getElementById('saveReviewBtn')?.addEventListener('click', async ()=>{
- if(!requireFile()) return
- const code=document.getElementById('detailFolder')?.textContent?.trim()
- if(!code) return
- const starsEl=document.getElementById('detailStars')
- const pending=starsEl?.dataset?.pending ? +starsEl.dataset.pending : null
- const cur=getRatingForCode(code)
- const rating=pending!=null? pending : cur.rating
- const review=document.getElementById('detailReview')?.value?.trim()||''
- if(!rating && !review){ alert('Поставь оценку звездами или напиши отзыв'); return }
- const finalRating=rating||cur.rating||0
- setRatingForCode(code, finalRating, review)
- await save(); render()
- renderStars(starsEl, finalRating, true)
- const revEl=document.getElementById('detailReview'); if(revEl) revEl.value=review
- alert('Оценка и отзыв сохранены для '+code+' ('+finalRating+'/5)')
-})
+ document.getElementById('detailReview')?.addEventListener('input',()=>{
+  const status=document.getElementById('ratingSaveStatus')
+  if(status) status.textContent='Изменения сохраняются...'
+  clearTimeout(reviewSaveTimer)
+  reviewSaveTimer=setTimeout(saveCurrentRating,700)
+ })
 function renderDetailChart(c){
  const cv=document.getElementById('detailChart'); if(!cv||typeof Chart==='undefined') return
  if(detailChartInst) detailChartInst.destroy()
@@ -1042,11 +1225,16 @@ $('#detailAc').onclick=async()=>{
 const telemetryFileEl=document.getElementById('telemetryFile')
 const detailImportBtn=document.getElementById('detailImportTelemetry')
 if(detailImportBtn && telemetryFileEl){
- detailImportBtn.onclick=()=>{ if(!requireFile()) return; telemetryFileEl.click() }
- telemetryFileEl.onchange=async()=>{
-  const f=telemetryFileEl.files[0]; if(!f) return
-  const id=+detail.dataset.cid; const c=getCars().find(x=>x.id===id); if(!c) return
-  try{
+  detailImportBtn.onclick=()=>{ if(!requireFile()) return; telemetryFileEl.click() }
+  telemetryFileEl.onchange=async()=>{
+   const f=telemetryFileEl.files[0]; if(!f) return
+   const id=+detail.dataset.cid; const c=getCars().find(x=>x.id===id); if(!c) return
+   if(dataStorageMode==='light'){
+    alert('Для сохранения новой полной телеметрии подключите data.json или data.json.gz. В data_light.json доступны уже сохраненные telemetry sidecar-файлы.')
+    telemetryFileEl.value=''
+    return
+   }
+   try{
    const text=await f.text()
    const parsed=parseTelemetryText(text)
    if(parsed.carId && parsed.carId !== c.code){
@@ -1054,10 +1242,13 @@ if(detailImportBtn && telemetryFileEl){
    }
    const oldCumCount = (c.telemetry && typeof c.telemetry.cumCount==='number') ? c.telemetry.cumCount : null
    const oldCumSum = (c.telemetry && typeof c.telemetry.cumSum==='number') ? c.telemetry.cumSum : null
-   const tel=buildTelemetryForSave(parsed)
-   if(!tel) throw new Error('Не удалось построить телеметрию')
-   const bestStr=tel.bestLapTimeStr
-   const isBetter = !c.best || c.best.trim()==='`' || c.best.trim()==='' || parseTime(c.best)==null || (tel.bestLapTime && parseTime(bestStr) < parseTime(c.best)) || !c.telemetry
+    const tel=buildTelemetryForSave(parsed)
+    if(!tel) throw new Error('Не удалось построить телеметрию')
+    const bestStr=tel.bestLapTimeStr
+    const previousBestText=c.best||null
+    const previousBest=parseTime(c.best)
+    const newRecord=tel.bestLapTime!=null && (previousBest==null || parseTime(bestStr)<previousBest)
+    const isBetter = !c.best || c.best.trim()==='`' || c.best.trim()==='' || parseTime(c.best)==null || (tel.bestLapTime && parseTime(bestStr) < parseTime(c.best)) || !c.telemetry
    if(isBetter) c.best=bestStr
    // накопительное среднее/идеальный — считаем всегда, даже если файл медленнее
    const complete = parsed.laps.filter(l=>l.isComplete && l.lapTime!=null)
@@ -1090,8 +1281,8 @@ if(detailImportBtn && telemetryFileEl){
     tel.cumSectorBests=c.telemetry.cumSectorBests; tel.cumIdeal=c.telemetry.cumIdeal; tel.cumIdealStr=c.telemetry.cumIdealStr
     newCumSB=tel.cumSectorBests; newCumIdeal=tel.cumIdeal; newCumIdealStr=tel.cumIdealStr
    }
-   if(isBetter){
-    c.telemetry=tel
+    if(isBetter){
+     c.telemetry=tel
    } else {
     // файл медленнее — траекторию лучшего не трогаем, только накопительные поля обновляем
     if(c.telemetry){
@@ -1099,9 +1290,10 @@ if(detailImportBtn && telemetryFileEl){
      if(newCumSB){ c.telemetry.cumSectorBests=newCumSB; c.telemetry.cumIdeal=newCumIdeal; c.telemetry.cumIdealStr=newCumIdealStr }
     } else {
      c.telemetry=tel
+     }
     }
-   }
-   await save(); render(); openDetail(id)
+    if(newRecord) addRecordHistory(c,previousBest,previousBestText)
+    if(await save()){ render(); openDetail(id); if(newRecord) celebrateNewRecord(c) }
    const cumInfo = complete.length ? ` • среднее накопительное ${c.avg} по ${tel.cumCount} кругам ( +${complete.length} из файла)` : ''
    alert(`Телеметрия сохранена: из ${parsed.laps.length} кругов взят только лучший ${tel.bestLapTimeStr} — он теперь на сайте для этой машины на этой трассе${cumInfo}`)
   }catch(e){ alert('Ошибка импорта телеметрии: '+e.message); console.error(e) }
@@ -1124,10 +1316,11 @@ window.openDetail=openDetail
 let chartTime=null, chartScatter=null
 function fmtSec(ms){ if(ms==null) return '—'; const s=ms/1000, m=Math.floor(s/60), sec=(s%60).toFixed(3); return `${m}:${String(sec).padStart(6,'0')}` }
 function renderCharts(arr){
- const sorted=[...arr].filter(c=>parseTime(c.best)!=null).sort((a,b)=>parseTime(a.best)-parseTime(b.best))
- const labels=sorted.map(c=>c.name)
- const timesSec=sorted.map(c=>parseTime(c.best)/1000)
-  const scatterData=arr.filter(c=>c.telemetry && c.telemetry.idealTime && c.telemetry.bestLapTime).map(c=>({x:c.telemetry.idealTime, y:c.telemetry.bestLapTime, label:c.name, bestStr:c.telemetry.bestLapTimeStr, idealStr:c.telemetry.idealTimeStr}))
+  const sorted=[...arr].filter(c=>parseTime(c.best)!=null).sort((a,b)=>parseTime(a.best)-parseTime(b.best))
+  const labels=sorted.map(c=>c.name)
+  const timesSec=sorted.map(c=>parseTime(c.best)/1000)
+  const carIds=sorted.map(c=>c.id)
+  const scatterData=arr.filter(c=>c.telemetry && c.telemetry.idealTime && c.telemetry.bestLapTime).map(c=>({x:c.telemetry.idealTime, y:c.telemetry.bestLapTime, label:c.name, carId:c.id, bestStr:c.telemetry.bestLapTimeStr, idealStr:c.telemetry.idealTimeStr}))
   // для машин без телеметрии — пусто, покажет только с телеметрией
   if(typeof Chart==='undefined') return
   const ctx1=document.getElementById('chartTime'), ctx2=document.getElementById('chartScatter')
@@ -1135,7 +1328,7 @@ function renderCharts(arr){
   if(chartTime) chartTime.destroy()
   if(chartScatter) chartScatter.destroy()
   Chart.defaults.color='#9aa3b8'; Chart.defaults.borderColor='#1c2333'
-  chartTime=new Chart(ctx1,{type:'bar', data:{labels, datasets:[{label:'Лучший круг (сек)', data:timesSec, backgroundColor:labels.map((_,i)=> i===0?'#10b981':'#334155'), borderRadius:6}]}, options:{indexAxis:'y', responsive:true, plugins:{legend:{display:false}, tooltip:{callbacks:{label:c=> ` ${c.raw.toFixed(3)} сек (${fmtSec(c.raw*1000)})`}}}, scales:{x:{grid:{color:'#162033'}}, y:{grid:{display:false}}}}})
+   chartTime=new Chart(ctx1,{type:'bar', data:{labels, datasets:[{label:'Лучший круг (сек)', data:timesSec, backgroundColor:labels.map((_,i)=> i===0?'#10b981':'#334155'), borderRadius:6}]}, options:{indexAxis:'y', responsive:true, onClick:(event,elements)=>{ const el=elements[0]; if(el) openDetail(carIds[el.index]) }, onHover:(event,elements)=>{ if(event.native) event.native.target.style.cursor=elements.length?'pointer':'default' }, plugins:{legend:{display:false}, tooltip:{callbacks:{label:c=> ` ${c.raw.toFixed(3)} сек (${fmtSec(c.raw*1000)})`}}}, scales:{x:{grid:{color:'#162033'}}, y:{grid:{display:false}}}}})
   // диагональ y=x для идеала
   const allX=scatterData.map(d=>d.x), allY=scatterData.map(d=>d.y)
   const minVal=Math.min(...allX, ...allY, 60), maxVal=Math.max(...allX, ...allY, 70)
@@ -1143,7 +1336,7 @@ function renderCharts(arr){
   chartScatter=new Chart(ctx2,{type:'scatter', data:{datasets:[
     {label:'Авто', data:scatterData, backgroundColor:'#ef4444', pointRadius:6, pointHoverRadius:8},
     {label:'Идеал', data:diag, showLine:true, borderColor:'#334155', borderDash:[6,4], pointRadius:0, fill:false}
-  ]}, options:{responsive:true, plugins:{tooltip:{callbacks:{label:c=> c.datasetIndex===0 ? ` ${c.raw.label}: идеал ${c.raw.x.toFixed(3)}с / лучший ${c.raw.y.toFixed(3)}с` : ' диагональ'}}}, scales:{x:{title:{display:true,text:'Идеальный круг (сек)'}, grid:{color:'#162033'}}, y:{title:{display:true,text:'Лучший круг (сек)'}, grid:{color:'#162033'}}}}})
+   ]}, options:{responsive:true, onClick:(event,elements)=>{ const el=elements[0]; if(el && el.datasetIndex===0) openDetail(scatterData[el.index].carId) }, onHover:(event,elements)=>{ if(event.native) event.native.target.style.cursor=elements.some(el=>el.datasetIndex===0)?'pointer':'default' }, plugins:{tooltip:{callbacks:{label:c=> c.datasetIndex===0 ? ` ${c.raw.label}: идеал ${c.raw.x.toFixed(3)}с / лучший ${c.raw.y.toFixed(3)}с` : ' диагональ'}}}, scales:{x:{title:{display:true,text:'Идеальный круг (сек)'}, grid:{color:'#162033'}}, y:{title:{display:true,text:'Лучший круг (сек)'}, grid:{color:'#162033'}}}}})
 }
 function render(){
  renderTracks()
@@ -1162,15 +1355,15 @@ function render(){
      <div class="card-img-wrap" onclick="openDetail(${c.id})">
       ${first?`<img src="${first}" loading="lazy">`:`<div style="height:160px;display:grid;place-items:center;color:#4b5563;background:#0b0f1a">нет фото</div>`}
       ${ph.length>1?`<span class="badge-count">+${ph.length-1}</span>`:''}
-      ${c.telemetry?`<span style="position:absolute;top:8px;left:8px;background:#10b981;color:#fff;font-size:10px;padding:3px 7px;border-radius:999px;border:1px solid rgba(255,255,255,.2)">📈 телеметрия</span>`:''}
+       ${c.telemetry?`<span class="telemetry-badge">Телеметрия</span>`:''}
      </div>
-    <div class="card-body">
-     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>${c.name}</b><span class="diff ${diff===0?'leader':'other'}">${diff!=null?fmtDiff(diff):''}</span></div>
+     <div class="card-body">
+      <div class="card-title"><b>${c.name}</b><span class="diff ${diff===0?'leader':'other'}">${diff!=null?fmtDiff(diff):''}</span></div>
      <span class="code">${c.code}</span> ${c.telemetry?`<span style="font-size:10px;color:#10b981;border:1px solid #10b981;padding:2px 6px;border-radius:999px">1:${c.telemetry.bestLapTimeStr.split(':')[1]||''} ✓</span>`:''}
-     ${c.rating? `<div style="margin-top:4px;color:#f59e0b;font-size:11px;letter-spacing:1px">${'★'.repeat(c.rating)}${'☆'.repeat(5-c.rating)} <span style="color:#9aa3b8;font-size:10px">${c.rating}/5</span>${c.review? `<div style="color:#cbd5e1;font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${c.review.replace(/"/g,'&quot;')}">${c.review.slice(0,70)}${c.review.length>70?'…':''}</div>`:''}</div>`:''}
+      ${c.rating? `<div class="card-rating">${'★'.repeat(c.rating)}${'☆'.repeat(5-c.rating)} <span>${c.rating}/5</span>${c.review? `<div title="${c.review.replace(/"/g,'&quot;')}">${c.review.slice(0,70)}${c.review.length>70?'…':''}</div>`:''}</div>`:''}
     <div class="meta"><span><b>${c.hp||'—'}</b> л.с.</span><span><b>${c.kg||'—'}</b> кг</span><span><b>${kgph(c.hp,c.kg)||'—'}</b> кг/л.с.</span><span>${c.drive||''}</span></div>
      <div class="time">${c.best||'—'} <small>best</small> <span style="color:#475569">/</span> ${c.avg||'—'} <small>avg</small></div>
-    <div class="card-actions"><button class="ghost" onclick="edit(${c.id})">Изм.</button><button class="ghost" onclick="dup(${c.id})">Дубль</button><button onclick="del(${c.id})">Удалить</button></div>
+    <div class="card-actions"><button class="ghost" onclick="edit(${c.id})">Изм.</button><button class="ghost compare-select ${compareIds.includes(c.id)?'selected':''}" onclick="toggleCompare(${c.id})">${compareIds.includes(c.id)?'Выбрано':'Сравнить'}</button><button onclick="del(${c.id})">Удалить</button></div>
    </div>
   </div>`
  }).join('')
@@ -1187,8 +1380,9 @@ function render(){
    <td class="${diff===0?'leader':''}" style="font-weight:800">${diff!=null?fmtDiff(diff):''}</td>
    <td><button class="ghost" onclick="edit(${c.id})">✎</button> <button class="ghost" onclick="del(${c.id})">✕</button></td>
   </tr>`
- }).join('')
-}
+  }).join('')
+  renderCompareBar()
+ }
 window.edit=id=>{ if(!requireFile()) return; const c=getCars().find(x=>x.id===id); openDlg(c); }
 window.dup=async id=>{ if(!requireFile()) return; const c=getCars().find(x=>x.id===id); const n={...c,id:Date.now(),name:c.name+' copy'}; getCars().push(n); await save(); render() }
 window.del=async id=>{ if(!requireFile()) return; if(!confirm('Удалить?')) return; const t=getTrack(); t.cars=t.cars.filter(c=>c.id!==id); await save(); render() }

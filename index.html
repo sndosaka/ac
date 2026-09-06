@@ -16,7 +16,7 @@
     </div>
   </div>
   <div class="header-actions">
-    <button class="ghost" id="connectFileBtn">Подключить data.json и дать доступ</button>
+   <button class="ghost" id="connectFileBtn">Подключить каталог данных</button>
     <button id="addBtn">+ Добавить авто</button>
     <span id="fileStatus" class="file-status">Файл не подключен</span>
   </div>
@@ -24,15 +24,15 @@
 
 <main>
   <section class="charts" style="margin-bottom:14px">
-    <div class="chart-box"><h3>Рейтинг — лучший круг</h3><canvas id="chartTime"></canvas></div>
-    <div class="chart-box"><h3>Идеальный vs Лучший <span style="font-weight:400;color:#9aa3b8">— диагональ = стабильность</span></h3><canvas id="chartScatter"></canvas></div>
+    <div class="chart-box"><h3>Рейтинг — лучший круг</h3><p class="chart-hint">Нажмите на машину, чтобы открыть подробности</p><canvas id="chartTime"></canvas></div>
+    <div class="chart-box"><h3>Идеальный vs Лучший <span style="font-weight:400;color:#9aa3b8">— диагональ = стабильность</span></h3><p class="chart-hint">Нажмите на точку автомобиля</p><canvas id="chartScatter"></canvas></div>
   </section>
 
   <section class="track-tabs-wrap">
     <div id="trackTabs" class="track-tabs"></div>
     <button class="ghost" id="addTrackBtn">+ Трек</button>
-    <button class="ghost" id="renameTrackBtn">✎</button>
-    <button class="ghost" id="delTrackBtn">🗑</button>
+     <button class="ghost" id="renameTrackBtn" aria-label="Переименовать трек" title="Переименовать трек">✎</button>
+     <button class="ghost" id="delTrackBtn" aria-label="Удалить трек" title="Удалить трек">Удалить</button>
   </section>
 
   <section class="controls">
@@ -45,6 +45,12 @@
       <option value="name">Сорт: имя А-Я</option>
     </select>
     <span id="stats" class="stats"></span>
+  </section>
+
+  <section id="compareBar" class="compare-bar" hidden>
+    <span><b id="compareCount">0</b> из 2 машин выбрано</span>
+    <button id="compareBtn">Сравнить</button>
+    <button id="compareClear" class="ghost">Очистить</button>
   </section>
 
   <section class="grid" id="grid"></section>
@@ -107,7 +113,7 @@
 </dialog>
 
 <div id="detail" class="detail" aria-hidden="true">
-  <button class="lb-btn detail-close" id="detailClose">✕</button>
+  <button class="lb-btn detail-close" id="detailClose" aria-label="Закрыть карточку автомобиля">✕</button>
   <div class="detail-inner">
     <div class="detail-top">
       <div class="detail-gallery">
@@ -121,12 +127,13 @@
         <div id="detailSub" class="sub"></div>
         <div id="detailRating" style="display:flex;gap:6px;align-items:center;margin:8px 0">
           <span id="detailStars" style="font-size:18px;letter-spacing:2px;cursor:pointer;user-select:none"></span>
-          <span id="detailRatingVal" style="font-size:11px;color:#9aa3b8"></span>
-        </div>
-        <div style="display:flex;gap:6px">
+           <span id="detailRatingVal" style="font-size:11px;color:#9aa3b8"></span>
+         </div>
+         <div id="detailStability" class="detail-stability"></div>
+         <div style="display:flex;gap:6px">
           <textarea id="detailReview" rows="2" placeholder="Отзыв о машине — как едет, баланс..." style="flex:1;background:#0b0f1a;border:1px solid #1c2333;border-radius:8px;padding:8px;color:#e6e8ef;font-size:12px;resize:vertical"></textarea>
         </div>
-        <button id="saveReviewBtn" class="ghost" style="margin-top:6px;padding:6px 10px;font-size:11px">Сохранить оценку и отзыв</button>
+         <div id="ratingSaveStatus" style="font-size:11px;color:#9aa3b8;margin-top:6px">Оценка и отзыв сохраняются автоматически</div>
         <div class="detail-actions" style="margin-top:10px">
           <button class="ghost" id="detailEdit">Изм. данные</button>
           <button class="ghost" id="detailAc">Подтянуть из AC</button>
@@ -145,7 +152,8 @@
       </div>
       <div class="detail-box">
         <h3>Times by Tracks <span style="font-weight:400;text-transform:none;letter-spacing:0;color:#9aa3b8">— эта же машина</span></h3>
-        <div id="detailTimes"></div>
+       <div id="detailTimes"></div>
+        <div id="detailHistory" class="detail-history"></div>
       </div>
     </div>
     <div id="telemetryBox" class="detail-box" style="margin-top:14px;display:none">
@@ -232,6 +240,22 @@
     <button class="lb-btn" id="lbNext" aria-label="Вперед">›</button>
   </div>
 </div>
+<div id="celebration" class="celebration" aria-hidden="true">
+  <canvas id="celebrationCanvas"></canvas>
+  <div class="celebration-card" role="dialog" aria-modal="true" aria-labelledby="celebrationTitle">
+    <button class="celebration-close" id="celebrationClose" aria-label="Закрыть поздравление">✕</button>
+    <div class="celebration-kicker">Новый рекорд</div>
+    <h2 id="celebrationTitle">Лучший круг улучшен!</h2>
+    <img id="celebrationPhoto" src="images (4).jpeg" alt="Праздничное поздравление">
+    <div id="celebrationCar" class="celebration-car"></div>
+    <div id="celebrationTime" class="celebration-time"></div>
+    <div class="celebration-caption">Так держать. Трасса покорена.</div>
+  </div>
+</div>
+<dialog id="compareDlg" class="compare-dialog">
+  <div class="compare-head"><div><span class="eyebrow">Сравнение</span><h2>Две машины на одной трассе</h2></div><button id="compareClose" class="ghost" aria-label="Закрыть сравнение">✕</button></div>
+  <div id="compareContent"></div>
+</dialog>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script src="app.js"></script>
 </body>
