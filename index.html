@@ -11,8 +11,8 @@
   <div class="brand">
     <div class="logo">AC</div>
     <div>
-      <h1>Assetto Corsa <span>Tracker</span></h1>
-      <p>Локальный трекер кругов • один трек — все авто</p>
+      <h1>AC Lap Analytics</h1>
+      <p>Телеметрия лучших кругов • Траектория • Сектора</p>
     </div>
   </div>
   <div class="header-actions">
@@ -23,6 +23,11 @@
 </header>
 
 <main>
+  <section class="charts" style="margin-bottom:14px">
+    <div class="chart-box"><h3>Рейтинг — лучший круг</h3><canvas id="chartTime"></canvas></div>
+    <div class="chart-box"><h3>Идеальный vs Лучший <span style="font-weight:400;color:#9aa3b8">— диагональ = стабильность</span></h3><canvas id="chartScatter"></canvas></div>
+  </section>
+
   <section class="track-tabs-wrap">
     <div id="trackTabs" class="track-tabs"></div>
     <button class="ghost" id="addTrackBtn">+ Трек</button>
@@ -44,22 +49,6 @@
 
   <section class="grid" id="grid"></section>
 
-  <section class="charts">
-    <div class="chart-box"><h3>Рейтинг — лучший круг</h3><canvas id="chartTime"></canvas></div>
-    <div class="chart-box"><h3>Вес/Мощн vs Время <span style="font-weight:400;color:#9aa3b8">— чем левее/ниже тем лучше</span></h3><canvas id="chartScatter"></canvas></div>
-  </section>
-
-  <section class="compare">
-    <h3>Сравнение авто — выбери 2</h3>
-    <div class="compare-ctrl">
-      <select id="cmpA"></select>
-      <span style="color:#9aa3b8">vs</span>
-      <select id="cmpB"></select>
-      <button class="ghost" id="cmpSwap">⇄</button>
-    </div>
-    <div id="cmpBox" class="cmp-box"></div>
-  </section>
-
   <section class="table-wrap">
     <table>
       <thead>
@@ -77,14 +66,35 @@
     <h3 id="dlgTitle">Добавить авто</h3>
     <div class="form-grid">
       <label>Название авто*<input required name="name" placeholder="Porsche 911 GT3 R"></label>
-      <label>Код авто (папка content/cars)*<input required name="code" placeholder="ks_porsche_911_gt3_r" style="font-family:monospace"></label>
+      <label>Код авто (папка content/cars)*<input required name="code" placeholder="project9_toyota_ae86_tc2000_Trackday_Rotary_Performance" style="font-family:monospace" list="carCodeList"></label>
+      <datalist id="carCodeList"></datalist>
       <label>Мощность, л.с.<input name="hp" type="number" placeholder="550"></label>
       <label>Крутящий, Нм<input name="nm" type="number" placeholder="480"></label>
       <label>Вес, кг<input name="kg" type="number" placeholder="1220"></label>
       <label>Привод<select name="drive"><option>Задний</option><option>Полный</option><option>Передний</option></select></label>
-      <label>Лучший круг*<input required name="best" placeholder="1:42.315"></label>
-      <label>Средний круг (5 кругов)<input name="avg" placeholder="1:42.890"></label>
-      <label style="grid-column:1/-1">Фото (можно несколько, оригинал без сжатия) <input name="photo" type="file" accept="image/*" id="photoInput" multiple></label>
+      <label>Лучший круг <input name="best" placeholder="заполнится из телеметрии, напр. 1:49.539"></label>
+      <label>Средний круг <input name="avg" placeholder="накопительно, напр. 1:50.345"></label>
+      <label style="grid-column:1/-1">Телеметрия (CSV — лучший круг • сектора)
+        <div style="display:flex;align-items:center;gap:8px;background:#0f1422;border:1px solid #243045;border-radius:10px;padding:6px 8px">
+          <label for="dlgTelemetryFile" style="background:#1e293b;border:1px solid #243045;color:#e6e8ef;padding:6px 10px;border-radius:6px;font-size:12px;cursor:pointer;white-space:nowrap">Выбор файлов</label>
+          <span id="dlgTelemFileText" style="color:#64748b;font-size:12px">Не выбран ни один файл</span>
+          <input type="file" id="dlgTelemetryFile" accept=".csv,.tsv,.txt" style="display:none">
+        </div>
+        <div id="dlgTelemPreview" style="font-size:11px;color:#9aa3b8"></div>
+      </label>
+      <label style="grid-column:1/-1;margin-top:-2px">Данные из AC (ui_car.json)
+        <div style="display:flex;align-items:center;gap:8px;background:#0f1422;border:1px solid #243045;border-radius:10px;padding:6px 8px">
+          <button type="button" id="dlgPullAc" style="background:#1e293b;border:1px solid #243045;color:#e6e8ef;padding:6px 10px;border-radius:6px;font-size:12px;font-weight:400;font-family:inherit;white-space:nowrap">Выбор файлов</button>
+          <span id="dlgPullAcText" style="color:#64748b;font-size:12px">Не выбран ни один файл</span>
+        </div>
+      </label>
+      <label style="grid-column:1/-1">Фото (можно несколько, оригинал без сжатия)
+        <div style="display:flex;align-items:center;gap:8px;background:#0f1422;border:1px solid #243045;border-radius:10px;padding:6px 8px">
+          <label for="photoInput" style="background:#1e293b;border:1px solid #243045;color:#e6e8ef;padding:6px 10px;border-radius:6px;font-size:12px;cursor:pointer;white-space:nowrap">Выбор файлов</label>
+          <span id="photoInputText" style="color:#64748b;font-size:12px">Не выбран ни один файл</span>
+          <input name="photo" type="file" accept="image/*" id="photoInput" multiple style="display:none">
+        </div>
+      </label>
       <label style="grid-column:1/-1">Или пути к файлам в папке img (через запятую) <input name="photoPath" id="photoPath" placeholder="img/porsche_roxy.jpg, img/porsche_roxy2.jpg"></label>
       <div id="previews" class="previews"></div>
       <label style="grid-column:1/-1">Заметка<textarea name="note" rows="2" placeholder="поведение, шины, темп..."></textarea></label>
@@ -109,12 +119,21 @@
       <div class="detail-info">
         <h2 id="detailTitle"></h2>
         <div id="detailSub" class="sub"></div>
-        <div class="detail-actions">
+        <div id="detailRating" style="display:flex;gap:6px;align-items:center;margin:8px 0">
+          <span id="detailStars" style="font-size:18px;letter-spacing:2px;cursor:pointer;user-select:none"></span>
+          <span id="detailRatingVal" style="font-size:11px;color:#9aa3b8"></span>
+        </div>
+        <div style="display:flex;gap:6px">
+          <textarea id="detailReview" rows="2" placeholder="Отзыв о машине — как едет, баланс..." style="flex:1;background:#0b0f1a;border:1px solid #1c2333;border-radius:8px;padding:8px;color:#e6e8ef;font-size:12px;resize:vertical"></textarea>
+        </div>
+        <button id="saveReviewBtn" class="ghost" style="margin-top:6px;padding:6px 10px;font-size:11px">Сохранить оценку и отзыв</button>
+        <div class="detail-actions" style="margin-top:10px">
           <button class="ghost" id="detailEdit">Изм. данные</button>
           <button class="ghost" id="detailAc">Подтянуть из AC</button>
+          <button class="ghost" id="detailImportTelemetry">Импорт телеметрии CSV</button>
+          <input type="file" id="telemetryFile" accept=".csv,.tsv,.txt" style="display:none">
           <span id="detailFolder" style="font-family:monospace;font-size:11px;color:#93c5fd;align-self:center"></span>
         </div>
-        <div id="detailMeta" class="detail-meta"></div>
       </div>
     </div>
     <div class="detail-bottom" style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
@@ -127,6 +146,78 @@
       <div class="detail-box">
         <h3>Times by Tracks <span style="font-weight:400;text-transform:none;letter-spacing:0;color:#9aa3b8">— эта же машина</span></h3>
         <div id="detailTimes"></div>
+      </div>
+    </div>
+    <div id="telemetryBox" class="detail-box" style="margin-top:14px;display:none">
+      <h3>Телеметрия — лучший круг <span id="telemetryLapInfo" style="font-weight:400;text-transform:none;letter-spacing:0;color:#9aa3b8"></span></h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0">
+        <span id="telemetryStats" style="font-size:11px;color:#9aa3b8"></span>
+        <span style="font-size:11px;color:#6b7280">— на сайте хранится только 1 лучший круг для этой машины на этой трассе</span>
+        <button class="ghost" id="telemetryClear" style="margin-left:auto;padding:4px 10px;font-size:11px">Удалить телеметрию</button>
+      </div>
+      <!-- Track viewer как на скрине -->
+      <div id="trackViewer" style="margin:10px 0;background:#080a0f;border:1px solid #1c2333;border-radius:12px;overflow:hidden">
+        <div style="display:flex;justify-content:space-between;gap:8px;padding:8px 10px;color:#ff8c00;font-size:11px;font-weight:700;background:#0b0f1a;border-bottom:1px solid #1c2333">
+          <span id="tvTrack">Track: monza</span>
+          <span id="tvVehicle">Vehicle: rss_gtm_mercer_v8</span>
+          <span>Type: Practice</span>
+        </div>
+        <div style="position:relative;height:420px;background:#0a0e14;display:grid;place-items:center;overflow:hidden">
+          <canvas id="trackMap" width="900" height="420" style="width:100%;height:100%"></canvas>
+          <div style="position:absolute;right:10px;bottom:8px;color:#ff8c00;font-size:10px;display:flex;align-items:center;gap:6px">200m <span style="width:60px;height:2px;background:#ff8c00;display:inline-block"></span></div>
+        </div>
+        <div style="display:grid;grid-template-columns:32px 1fr auto;gap:6px;padding:8px 10px;background:#0f1422;border-top:1px solid #1c2333;font-size:12px;align-items:center">
+          <span style="color:#9aa3b8">☐</span><span style="color:#ff8c00">g-force (y)</span><span id="pvG" style="color:#ff8c00;text-align:right">-0.120</span>
+          <span style="color:#9aa3b8">☐</span><span style="color:#e040fb">Throttle</span><span id="pvThr" style="color:#e040fb;text-align:right">100.0 %</span>
+          <span style="color:#9aa3b8">☐</span><span style="color:#66bb6a">Brake</span><span id="pvBrk" style="color:#66bb6a;text-align:right">0.0 %</span>
+          <div style="grid-column:1/-1;display:flex;justify-content:flex-end;gap:6px;margin-top:4px">
+            <button class="ghost" id="tvZoomOut" style="padding:4px 8px;font-size:11px">⊖</button>
+            <button class="ghost" id="tvZoomIn" style="padding:4px 8px;font-size:11px">⊕</button>
+          </div>
+        </div>
+        <div style="padding:8px 10px;background:#0b0f1a;border-top:1px solid #1c2333">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span style="font-size:10px;color:#9aa3b8">0</span>
+            <input type="range" id="trackScrub" min="0" max="5758" value="354" style="flex:1;accent-color:#ff8c00">
+            <span style="font-size:10px;color:#9aa3b8" id="scrubMax">5758</span>
+            <span id="scrubVal" style="background:#ff8c00;color:#000;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:800;min-width:36px;text-align:center">354</span>
+            <button class="ghost" id="scrubPrev" style="padding:4px 8px">‹</button>
+            <button class="ghost" id="scrubNext" style="padding:4px 8px">›</button>
+          </div>
+          <canvas id="scrubMini" height="20" style="width:100%;margin-top:6px;background:#0f1422;border-radius:6px"></canvas>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;justify-content:center;margin:8px 0;font-size:10px;color:#6b7280">
+        <span>Charts</span><span style="color:#ff8c00">● Track</span><span>Table</span><span>Stats</span><span>Setup</span>
+      </div>
+      <div id="sectorBox" style="margin:10px 0;background:#0b0f1a;border:1px solid #1c2333;border-radius:10px;padding:10px;display:none">
+        <h3 style="margin:0 0 8px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#9aa3b8">Сектора — лучший / идеальный круг</h3>
+        <div id="sectorTable"></div>
+        <div style="font-size:10px;color:#6b7280;margin-top:6px">Границы секторов: <span id="sectorSplitsInfo" style="font-family:monospace;color:#93c5fd"></span> <button class="ghost" id="editSectorsBtn" style="padding:2px 6px;font-size:10px;margin-left:6px">изм.</button></div>
+      </div>
+      <!-- Стек графиков как на скрине — компактно, общий ползунок -->
+      <div id="stackedCharts" style="background:#080a0f;border:1px solid #1c2333;border-radius:10px;overflow:hidden">
+        <div style="position:relative;height:78px;border-bottom:1px solid #1c2333"><div style="position:absolute;right:6px;top:4px;font-size:10px;color:#ff8c00;font-weight:700">g-force (y) <span id="valGStack" style="background:#ff8c00;color:#000;padding:1px 4px;border-radius:3px;margin-left:4px">0.000</span></div><canvas id="chartG" height="78"></canvas></div>
+        <div style="position:relative;height:78px;border-bottom:1px solid #1c2333"><div style="position:absolute;right:6px;top:4px;font-size:10px;color:#e040fb;font-weight:700">Velocity (Km/h) <span id="valVStack" style="background:#e040fb;color:#fff;padding:1px 4px;border-radius:3px;margin-left:4px">0</span></div><canvas id="chartV" height="78"></canvas></div>
+        <div style="position:relative;height:78px;border-bottom:1px solid #1c2333"><div style="position:absolute;right:6px;top:4px;font-size:10px;color:#66bb6a;font-weight:700">RPM <span id="valRpmStack" style="background:#66bb6a;color:#000;padding:1px 4px;border-radius:3px;margin-left:4px">0</span></div><canvas id="chartRpm" height="78"></canvas></div>
+        <div style="position:relative;height:62px;border-bottom:1px solid #1c2333"><div style="position:absolute;right:6px;top:4px;font-size:10px;color:#ffeb3b;font-weight:700">Gear <span id="valGearStack" style="background:#ffeb3b;color:#000;padding:1px 4px;border-radius:3px;margin-left:4px">0</span></div><canvas id="chartGear" height="62"></canvas></div>
+        <div style="position:relative;height:68px;border-bottom:1px solid #1c2333"><div style="position:absolute;right:6px;top:4px;font-size:10px;color:#42a5f5;font-weight:700">Throttle (%) <span id="valThrStack" style="background:#42a5f5;color:#000;padding:1px 4px;border-radius:3px;margin-left:4px">0%</span></div><canvas id="chartThr" height="68"></canvas></div>
+        <div style="position:relative;height:68px;border-bottom:1px solid #1c2333"><div style="position:absolute;right:6px;top:4px;font-size:10px;color:#ffa000;font-weight:700">Brake (%) <span id="valBrkStack" style="background:#ffa000;color:#000;padding:1px 4px;border-radius:3px;margin-left:4px">0%</span></div><canvas id="chartBrk" height="68"></canvas></div>
+        <div style="position:relative;height:68px"><div style="position:absolute;right:6px;top:4px;font-size:10px;color:#ec49a6;font-weight:700">Steering (%) <span id="valSteerStack" style="background:#ec49a6;color:#fff;padding:1px 4px;border-radius:3px;margin-left:4px">0%</span></div><canvas id="chartSteer" height="68"></canvas></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+        <span style="font-size:10px;color:#9aa3b8">0</span><input type="range" id="stackScrub" min="0" max="5758" value="0" style="flex:1;accent-color:#ff8c00"><span style="font-size:10px;color:#9aa3b8">5758</span><span id="stackScrubVal" style="background:#ff8c00;color:#000;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:800;min-width:38px;text-align:center">0</span>
+      </div>
+      <div id="extBox" style="margin-top:14px;background:#0b0f1a;border:1px solid #1c2333;border-radius:10px;padding:10px;display:none">
+        <h3 style="margin:0 0 8px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#9aa3b8">Шины / Тормоза / Подвеска — значения в точке ползунка</h3>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <span style="font-size:10px;color:#9aa3b8">0</span>
+          <input type="range" id="extScrub" min="0" max="5758" value="0" style="flex:1;accent-color:#e040fb">
+          <span style="font-size:10px;color:#9aa3b8">5758</span>
+          <span id="extScrubVal" style="background:#e040fb;color:#fff;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:800;min-width:38px;text-align:center">0</span>
+        </div>
+        <div id="extValues" style="overflow:auto"></div>
+        <div style="font-size:10px;color:#6b7280;margin-top:6px">Ползунок синхронизирован с картой — двигай любой, значения для <span id="extDistInfo" style="color:#ff8c00;font-weight:700"></span>м</div>
       </div>
     </div>
   </div>

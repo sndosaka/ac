@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>body{background:#0b0f1a;color:#fff;padding:20px}#detailStars{font-size:24px;letter-spacing:4px;cursor:pointer}#detailRatingVal{margin-left:10px;color:#9aa3b8}</style></head><body>
+<h3>Test stars</h3>
+<div id="detailStars" style="font-size:24px;letter-spacing:4px"></div>
+<span id="detailRatingVal"></span>
+<div id="detailFolder" style="display:none">test_code</div>
+<script>
+let data={tracks:[{cars:[{code:'test_code', rating:0}]}]}
+function getRatingForCode(code){ const found=data.tracks.flatMap(t=>t.cars).find(c=>c.code===code); return found? {rating:found.rating||0} : {rating:0} }
+function renderStars(el, rating, interactive){
+ if(!el) return
+ const full='★', empty='☆'
+ let html=''
+ for(let i=1;i<=5;i++){ html+=`<span data-v="${i}" style="cursor:${interactive?'pointer':'default'};color:${i<=rating?'#f59e0b':'#334155'}">${i<=rating?full:empty}</span>` }
+ el.innerHTML=html
+ const valEl=document.getElementById('detailRatingVal')
+ if(valEl) valEl.textContent=rating? `${rating}/5` : 'нет оценки'
+ if(interactive){
+  el.querySelectorAll('span').forEach(s=>{
+   s.onmouseenter=()=>{ const v=+s.dataset.v; renderStars(el, v, true); if(valEl) valEl.textContent=v+'/5' }
+   s.onclick=()=>{ const v=+s.dataset.v; el.dataset.pending=v; console.log('click',v, 'pending set to', el.dataset.pending); renderStars(el, v, true); if(valEl) valEl.textContent=v+'/5 — нажми Сохранить' }
+  })
+  el.onmouseleave=()=>{
+   const code=document.getElementById('detailFolder')?.textContent?.trim()
+   const cur=getRatingForCode(code).rating
+   const use=el.dataset.pending? +el.dataset.pending : cur
+   console.log('leave pending',el.dataset.pending,'cur',cur,'use',use)
+   renderStars(el, use, true)
+   if(valEl) valEl.textContent=use? use+'/5 — нажми Сохранить' : (cur? cur+'/5' : 'нет оценки')
+  }
+ }
+}
+const el=document.getElementById('detailStars')
+el.dataset.pending=''
+renderStars(el, 0, true)
+</script>
+</body></html>
